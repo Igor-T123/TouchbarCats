@@ -1,0 +1,131 @@
+{
+ "cats": {
+  "ginger": {
+   "palette": {
+    "a": "#E58A2E",
+    "b": "#2A1A10"
+   },
+   "animations": {
+    "sit": {
+     "fps": 2,
+     "frames": [
+      [
+       "a.",
+       "bb"
+      ],
+      [
+       "bb",
+       "a."
+      ]
+     ]
+    },
+    "walk": {
+     "fps": 2,
+     "frames": [
+      [
+       "a.",
+       "bb"
+      ],
+      [
+       "bb",
+       "a."
+      ]
+     ]
+    },
+    "run": {
+     "fps": 2,
+     "frames": [
+      [
+       "a.",
+       "bb"
+      ],
+      [
+       "bb",
+       "a."
+      ]
+     ]
+    },
+    "groom": {
+     "fps": 2,
+     "frames": [
+      [
+       "a.",
+       "bb"
+      ],
+      [
+       "bb",
+       "a."
+      ]
+     ]
+    },
+    "sleep": {
+     "fps": 2,
+     "frames": [
+      [
+       "a.",
+       "bb"
+      ],
+      [
+       "bb",
+       "a."
+      ]
+     ]
+    }
+   }
+  },
+  "calico": {
+   "palette": {
+    "a": "#F6E7D2",
+    "b": "#B85F17",
+    "g": "#999999"
+   },
+   "animations": {
+    "sit": {
+     "fps": 4,
+     "frames": [
+      [
+       "a.g",
+       "bbb"
+      ]
+     ]
+    },
+    "walk": {
+     "fps": 4,
+     "frames": [
+      [
+       "a.g",
+       "bbb"
+      ]
+     ]
+    },
+    "run": {
+     "fps": 4,
+     "frames": [
+      [
+       "a.g",
+       "bbb"
+      ]
+     ]
+    },
+    "groom": {
+     "fps": 4,
+     "frames": [
+      [
+       "a.g",
+       "bbb"
+      ]
+     ]
+    },
+    "sleep": {
+     "fps": 4,
+     "frames": [
+      [
+       "a.g",
+       "bbb"
+      ]
+     ]
+    }
+   }
+  }
+ }
+}
