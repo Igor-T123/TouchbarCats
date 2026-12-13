@@ -12,7 +12,8 @@ Powstaje `build/TouchbarCats.app` (podpisana ad-hoc). Wymaga tylko Command Line 
 
     open build/TouchbarCats.app
 
-Koty pojawiają się od razu. Ikona 🐾 w Control Strip oraz w górnym pasku menu chowa i pokazuje koty.
+Koty pojawiają się od razu. Łapka 🐾 w Control Strip na Touch Barze od razu chowa i pokazuje koty. Ikona 🐾 w górnym pasku
+otwiera menu (Pokaż/Ukryj koty, Uruchamiaj przy logowaniu, Zakończ).
 Dotknięcie kota sprawia, że podskakuje i mówi „miau”.
 
 ## Instalacja w Programach

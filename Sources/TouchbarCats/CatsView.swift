@@ -14,6 +14,17 @@ final class CatsView: NSView {
         .foregroundColor: NSColor.black,
     ]
 
+    private struct Sig: Equatable {
+        var x: Int, frame: Int, jump: Int, facingRight: Bool, bubble: Bool
+        var action: CatAction
+    }
+    private var sigs: [Sig?] = [nil, nil]
+    private var dirtyRects: [NSRect] = [.zero, .zero]
+    private lazy var bubbleSize: NSSize = {
+        let sz = ("miau" as NSString).size(withAttributes: bubbleAttrs)
+        return NSSize(width: (sz.width + 8).rounded(), height: (sz.height + 2).rounded())
+    }()
+
     init(sprites: [CatID: CatSprites]) {
         self.sprites = sprites
         var widths: [CatID: Double] = [:]
@@ -60,18 +71,61 @@ final class CatsView: NSView {
         guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue)
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
-                       space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: info, provider: provider,
+                       space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(), bitmapInfo: info, provider: provider,
                        decode: nil, shouldInterpolate: false, intent: .defaultIntent)
     }
 
+    private func frameIndex(_ cat: CatState) -> Int {
+        guard let anim = sprites[cat.id]?.animations[cat.action], !anim.frames.isEmpty else { return 0 }
+        return max(0, Int(cat.animationTime * anim.fps)) % anim.frames.count
+    }
+
+    private func spriteRect(_ cat: CatState) -> NSRect {
+        let sp = sprites[cat.id]
+        let w = Double(sp?.width ?? 0), h = Double(sp?.height ?? 0)
+        // Keep tall sprites inside the 30 pt strip when jumping.
+        let y = max(0, min(cat.jumpHeight, Double(bounds.height) - h))
+        return NSRect(x: cat.x.rounded(), y: y.rounded(), width: w, height: h)
+    }
+
+    private func bubbleRect(_ cat: CatState) -> NSRect {
+        let sw = Double(sprites[cat.id]?.width ?? 0)
+        let bw = bubbleSize.width, bh = bubbleSize.height
+        var x = cat.facingRight ? cat.x + sw + 1 : cat.x - bw - 1
+        if x < 0 || x + bw > bounds.width { x = cat.facingRight ? cat.x - bw - 1 : cat.x + sw + 1 }
+        x = min(max(x, 0), max(0, bounds.width - bw))
+        let y = max(0, bounds.height - bh - 1)
+        return NSRect(x: x.rounded(), y: y.rounded(), width: bw, height: bh)
+    }
+
+    private func visualRect(_ cat: CatState) -> NSRect {
+        var r = spriteRect(cat)
+        if cat.bubbleRemaining > 0 { r = r.union(bubbleRect(cat)) }
+        return r.insetBy(dx: -3, dy: -3)
+    }
+
+    /// Redraws only the regions of cats whose render signature changed.
     func advance(dt: Double) {
         world.step(dt: dt)
-        needsDisplay = true
+        invalidateChanged(force: false)
+    }
+
+    func invalidateChanged(force: Bool) {
+        for (i, cat) in world.cats.enumerated() {
+            let sig = Sig(x: Int(cat.x.rounded()), frame: frameIndex(cat), jump: Int(cat.jumpHeight.rounded()),
+                          facingRight: cat.facingRight, bubble: cat.bubbleRemaining > 0, action: cat.action)
+            if !force && sigs[i] == sig { continue }
+            sigs[i] = sig
+            let newRect = visualRect(cat)
+            setNeedsDisplay(dirtyRects[i].union(newRect))
+            dirtyRects[i] = newRect
+        }
     }
 
     override func layout() {
         super.layout()
         world.resize(width: Double(bounds.width))
+        invalidateChanged(force: true)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -79,27 +133,17 @@ final class CatsView: NSView {
         ctx.interpolationQuality = .none
         ctx.setShouldAntialias(false)
         for cat in world.cats {
-            guard let sprite = sprites[cat.id], let anim = sprite.animations[cat.action],
-                  let list = images[cat.id]?[cat.action], !list.isEmpty else { continue }
-            let idx = max(0, Int(cat.animationTime * anim.fps)) % list.count
-            let img = cat.facingRight ? list[idx].right : list[idx].left
-            let rect = CGRect(x: cat.x.rounded(), y: cat.jumpHeight.rounded(),
-                              width: Double(sprite.width), height: Double(sprite.height))
+            guard let list = images[cat.id]?[cat.action], !list.isEmpty else { continue }
+            let rect = spriteRect(cat)
+            if rect.insetBy(dx: -3, dy: -3).union(cat.bubbleRemaining > 0 ? bubbleRect(cat) : .zero).intersects(dirtyRect) == false { continue }
+            let img = cat.facingRight ? list[frameIndex(cat) % list.count].right : list[frameIndex(cat) % list.count].left
             ctx.draw(img, in: rect)
-            if cat.bubbleRemaining > 0 { drawBubble(for: cat, spriteWidth: Double(sprite.width)) }
+            if cat.bubbleRemaining > 0 { drawBubble(for: cat) }
         }
     }
 
-    /// Bubble sits beside the head (the facing side), inside the 30 pt strip.
-    private func drawBubble(for cat: CatState, spriteWidth: Double) {
-        let text = "miau" as NSString
-        let size = text.size(withAttributes: bubbleAttrs)
-        let bw = size.width + 8, bh = size.height + 2
-        var x = cat.facingRight ? cat.x + spriteWidth + 1 : cat.x - bw - 1
-        if x < 0 || x + bw > bounds.width { x = cat.facingRight ? cat.x - bw - 1 : cat.x + spriteWidth + 1 }
-        x = min(max(x, 0), max(0, bounds.width - bw))
-        let y = min(max(0, bounds.height - bh - 1), 30 - bh - 1)
-        let r = NSRect(x: x.rounded(), y: y.rounded(), width: bw.rounded(), height: bh.rounded())
+    private func drawBubble(for cat: CatState) {
+        let r = bubbleRect(cat)
         NSGraphicsContext.current?.cgContext.setShouldAntialias(true)
         let path = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
         NSColor.white.setFill()
@@ -107,13 +151,13 @@ final class CatsView: NSView {
         NSColor.black.setStroke()
         path.lineWidth = 0.5
         path.stroke()
-        text.draw(at: NSPoint(x: r.minX + 4, y: r.minY + 1), withAttributes: bubbleAttrs)
+        ("miau" as NSString).draw(at: NSPoint(x: r.minX + 4, y: r.minY + 1), withAttributes: bubbleAttrs)
         NSGraphicsContext.current?.cgContext.setShouldAntialias(false)
     }
 
     override func touchesBegan(with event: NSEvent) {
         guard let t = event.touches(matching: .began, in: self).first else { return }
         world.tap(atX: Double(t.location(in: self).x))
-        needsDisplay = true
+        invalidateChanged(force: false)
     }
 }

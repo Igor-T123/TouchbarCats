@@ -9,9 +9,13 @@ final class CatsTouchBarController: NSObject, NSTouchBarDelegate {
     private let view: CatsView
     private let touchBar = NSTouchBar()
     private var pawItem: NSCustomTouchBarItem?
-    private var timer: Timer?
+    private var animTimer: Timer?
+    private var watchdog: Timer?
     private var lastTick = Date()
-    private var wakeObserver: NSObjectProtocol?
+    private var observers: [NSObjectProtocol] = []
+    /// Set once isVisible has reported true since the last show; until then we never pause
+    /// (guards against isVisible being unreliable for system-modal bars).
+    private var seenVisible = false
 
     private(set) var isShown = false
     var onChange: ((Bool) -> Void)?
@@ -24,27 +28,47 @@ final class CatsTouchBarController: NSObject, NSTouchBarDelegate {
 
         guard TouchBarBridge.isAvailable else { return }
         let paw = NSCustomTouchBarItem(identifier: Self.pawID)
-        let button = NSButton(title: "🐾", target: self, action: #selector(pawTapped))
-        paw.view = button
+        paw.view = NSButton(title: "🐾", target: self, action: #selector(pawTapped))
         pawItem = paw
         TouchBarBridge.setShowsCloseBox(false)
         TouchBarBridge.addSystemTrayItem(paw)
         TouchBarBridge.setControlStripPresence(Self.pawID, true)
 
-        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        observe(NSWorkspace.didWakeNotification, reason: "wake")
+        observe(NSWorkspace.sessionDidBecomeActiveNotification, reason: "session active")
+    }
+
+    private func observe(_ name: Notification.Name, reason: String) {
+        observers.append(NSWorkspace.shared.notificationCenter.addObserver(
+            forName: name, object: nil, queue: .main
         ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.representAfter(reason) }
+        })
+    }
+
+    /// Re-present now and once more after 1.5 s (the system may not be ready right at wake).
+    private func representAfter(_ reason: String) {
+        guard isShown else { return }
+        TouchBarBridge.log("\(reason): re-presenting (isVisible=\(touchBar.isVisible))")
+        TouchBarBridge.present(touchBar, trayIdentifier: Self.pawID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
             MainActor.assumeIsolated {
                 guard let self, self.isShown else { return }
-                TouchBarBridge.log("wake, re-presenting")
+                TouchBarBridge.log("\(reason)+1.5s: re-presenting (isVisible=\(self.touchBar.isVisible))")
                 TouchBarBridge.present(self.touchBar, trayIdentifier: Self.pawID)
             }
         }
     }
 
     @objc private func pawTapped() {
-        // Always re-present when showing; if shown, hide.
-        if isShown { hide() } else { show() }
+        let visible = touchBar.isVisible
+        TouchBarBridge.log("paw tap: isShown=\(isShown) isVisible=\(visible) seenVisible=\(seenVisible)")
+        if isShown && !visible && seenVisible {
+            // Bar was taken over by someone else: bring the cats back instead of hiding.
+            TouchBarBridge.present(touchBar, trayIdentifier: Self.pawID)
+        } else {
+            toggle()
+        }
     }
 
     func touchBar(_ touchBar: NSTouchBar, makeItemForIdentifier identifier: NSTouchBarItem.Identifier) -> NSTouchBarItem? {
@@ -59,12 +83,14 @@ final class CatsTouchBarController: NSObject, NSTouchBarDelegate {
         TouchBarBridge.present(touchBar, trayIdentifier: Self.pawID)
         if !isShown {
             isShown = true
-            lastTick = Date()
-            let t = Timer(timeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-                MainActor.assumeIsolated { self?.tick() }
+            seenVisible = false
+            startAnimation()
+            let w = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.checkVisibility() }
             }
-            RunLoop.main.add(t, forMode: .common)
-            timer = t
+            w.tolerance = 0.2
+            RunLoop.main.add(w, forMode: .common)
+            watchdog = w
             onChange?(true)
         }
     }
@@ -72,13 +98,43 @@ final class CatsTouchBarController: NSObject, NSTouchBarDelegate {
     func hide() {
         guard isShown else { return }
         isShown = false
-        timer?.invalidate()
-        timer = nil
+        stopAnimation()
+        watchdog?.invalidate()
+        watchdog = nil
         TouchBarBridge.minimize(touchBar)
         onChange?(false)
     }
 
     func toggle() { if isShown { hide() } else { show() } }
+
+    private func startAnimation() {
+        guard animTimer == nil else { return }
+        lastTick = Date()
+        let t = Timer(timeInterval: 1.0 / 24.0, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        t.tolerance = 0.005
+        RunLoop.main.add(t, forMode: .common)
+        animTimer = t
+    }
+
+    private func stopAnimation() {
+        animTimer?.invalidate()
+        animTimer = nil
+    }
+
+    /// Once a second: stop animating while the bar is not on screen, resume when it is back.
+    private func checkVisibility() {
+        guard isShown else { return }
+        let visible = touchBar.isVisible
+        if visible { seenVisible = true }
+        if visible || !seenVisible {
+            if animTimer == nil { TouchBarBridge.log("bar visible again, resuming animation"); startAnimation() }
+        } else if animTimer != nil {
+            TouchBarBridge.log("bar not visible, pausing animation")
+            stopAnimation()
+        }
+    }
 
     private func tick() {
         let now = Date()

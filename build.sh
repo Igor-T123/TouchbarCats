@@ -2,6 +2,14 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+INSTALL=0
+case "${1:-}" in
+    "") ;;
+    --install) INSTALL=1 ;;
+    *) echo "Użycie: ./build.sh [--install]" >&2; exit 2 ;;
+esac
+if [[ $# -gt 1 ]]; then echo "Użycie: ./build.sh [--install]" >&2; exit 2; fi
+
 python3 -I tools/validate_sprites.py Sprites/cats.json
 swift build -c release
 
@@ -12,8 +20,10 @@ cp "$(swift build -c release --show-bin-path)/TouchbarCats" "$APP/Contents/MacOS
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 cp Sprites/cats.json "$APP/Contents/Resources/cats.json"
 codesign --force -s - "$APP"
+codesign -v "$APP"
+plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
-if [[ "${1:-}" == "--install" ]]; then
+if [[ $INSTALL == 1 ]]; then
     pkill -x TouchbarCats || true
     rm -rf /Applications/TouchbarCats.app
     cp -R "$APP" /Applications/TouchbarCats.app

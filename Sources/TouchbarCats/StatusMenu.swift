@@ -9,7 +9,7 @@ final class StatusMenu: NSObject, NSMenuDelegate {
     private let loginItem = NSMenuItem(title: "Uruchamiaj przy logowaniu", action: nil, keyEquivalent: "")
     private weak var controller: CatsTouchBarController?
 
-    init(controller: CatsTouchBarController?, problem: String?) {
+    init(controller: CatsTouchBarController?, problem: String?, notes: [String] = []) {
         self.controller = controller
         super.init()
         statusItem.button?.title = "🐾"
@@ -24,6 +24,12 @@ final class StatusMenu: NSObject, NSMenuDelegate {
             menu.addItem(.separator())
             disableToggle = true
         }
+        for n in notes {
+            let item = NSMenuItem(title: n, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            menu.addItem(item)
+        }
+        if !notes.isEmpty && problem == nil { menu.addItem(.separator()) }
         toggleItem.target = self
         toggleItem.action = #selector(toggle)
         toggleItem.isEnabled = !disableToggle

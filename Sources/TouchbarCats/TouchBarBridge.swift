@@ -63,6 +63,8 @@ enum TouchBarBridge {
         return ok
     }()
 
+    static var hasControlStripSymbol: Bool { setPresenceFn != nil }
+
     static func setShowsCloseBox(_ show: Bool) {
         guard isAvailable, let fn = showsCloseBoxFn else { return }
         fn(show)

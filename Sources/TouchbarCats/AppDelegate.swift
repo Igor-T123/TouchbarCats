@@ -21,7 +21,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let sprites, TouchBarBridge.isAvailable {
             let c = CatsTouchBarController(sprites: sprites)
             controller = c
-            statusMenu = StatusMenu(controller: c, problem: problem)
+            var notes: [String] = []
+            if !TouchBarBridge.hasControlStripSymbol {
+                notes.append("Brak ikony łapki na Touch Barze — użyj menu 🐾")
+            }
+            statusMenu = StatusMenu(controller: c, problem: problem, notes: notes)
             c.onChange = { [weak self] _ in self?.statusMenu?.refresh() }
             c.show()
         } else {
