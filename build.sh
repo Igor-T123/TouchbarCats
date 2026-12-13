@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+cd "$(dirname "$0")"
+
+python3 -I tools/validate_sprites.py Sprites/cats.json
+swift build -c release
+
+APP=build/TouchbarCats.app
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$(swift build -c release --show-bin-path)/TouchbarCats" "$APP/Contents/MacOS/TouchbarCats"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+cp Sprites/cats.json "$APP/Contents/Resources/cats.json"
+codesign --force -s - "$APP"
+
+if [[ "${1:-}" == "--install" ]]; then
+    pkill -x TouchbarCats || true
+    rm -rf /Applications/TouchbarCats.app
+    cp -R "$APP" /Applications/TouchbarCats.app
+    echo "/Applications/TouchbarCats.app"
+else
+    echo "$APP"
+fi

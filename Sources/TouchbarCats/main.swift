@@ -1,1 +1,10 @@
-// Stub: Task 3 replaces this with the AppKit app.
+import AppKit
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    app.isAutomaticCustomizeTouchBarMenuItemEnabled = false
+    app.run()
+}
