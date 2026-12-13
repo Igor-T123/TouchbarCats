@@ -8,6 +8,25 @@ public struct CatState: Sendable {
     public var animationTime: Double
     public var jumpHeight: Double
     public var bubbleRemaining: Double
+    public var isHidden: Bool = false
+}
+
+public struct FightState: Sendable {
+    public var centerX: Double
+    public var elapsed: Double
+    public var duration: Double
+    public var bounce: Double      // 0...3 pt
+}
+
+public struct Particle: Sendable {
+    public enum Kind: Sendable { case dust, star, furGinger, furWhite }
+    public var kind: Kind
+    public var x: Double
+    public var y: Double           // pt above ground
+    public var vx: Double
+    public var vy: Double
+    public var life: Double
+    public let maxLife: Double
 }
 
 public final class CatWorld {
@@ -21,6 +40,8 @@ public final class CatWorld {
         case idle
         case chase(chaser: Int, remaining: Double, second: Bool)
         case together(Phase)
+        case fight(baseX: Double)
+        case burst(remaining: Double, dirs: [Double])   // cats run apart after a fight
     }
 
     private static let walkSpeed = 25.0, runSpeed = 110.0, fleeSpeed = 100.0
@@ -32,6 +53,10 @@ public final class CatWorld {
     public private(set) var isChasing = false
     public private(set) var isSleepingTogether = false
     public private(set) var lastChaseReason = "timer"
+    public private(set) var fight: FightState?
+    public private(set) var particles: [Particle] = []
+    public var isFighting: Bool { fight != nil }
+    public let cloudWidth: Double
 
     private let catWidths: [Double]            // indexed like `cats`
     private var rng: SeededRandom
@@ -44,16 +69,20 @@ public final class CatWorld {
     private var separateTarget: [Double?] = [nil, nil]
     private var nextChaseAt = 0.0
     private var nextTogetherAt = 0.0
+    private var fightCooldownUntil = 0.0
+    private var dustAcc = 0.0, starAcc = 0.0, furAcc = 0.0
+    private static let gravity = -80.0, maxParticles = 60, fightRunSpeed = 110.0
 
-    public init(width: Double, catWidths: [CatID: Double], seed: UInt64) {
+    public init(width: Double, catWidths: [CatID: Double], seed: UInt64, cloudWidth: Double = 48) {
         self.width = width
+        self.cloudWidth = cloudWidth
         self.rng = SeededRandom(seed: seed)
         self.catWidths = CatID.allCases.map { catWidths[$0] ?? 40 }
         let w = self.catWidths
         let starts = [width * 0.25, width * 0.6]
         cats = CatID.allCases.enumerated().map { i, id in
             CatState(id: id, x: starts[i], facingRight: i == 0, action: .sit,
-                     animationTime: 0, jumpHeight: 0, bubbleRemaining: 0)
+                     animationTime: 0, jumpHeight: 0, bubbleRemaining: 0, isHidden: false)
         }
         for i in 0..<2 { cats[i].x = min(max(cats[i].x, 0), max(0, width - w[i])) }
         moodRemaining = [rng.range(1, 4), rng.range(1, 4)]
@@ -77,6 +106,7 @@ public final class CatWorld {
             if let t = walkTarget[i] { walkTarget[i] = min(max(t, 0), maxX(i)) }
             if let t = separateTarget[i] { separateTarget[i] = min(max(t, 0), maxX(i)) }
         }
+        if case .fight(let b) = mode { mode = .fight(baseX: clampCloud(b)) }
         if case .together(let phase) = mode {
             // abort only if the meeting no longer fits
             var fits = !moved
@@ -87,6 +117,10 @@ public final class CatWorld {
 
     @discardableResult
     public func tap(atX x: Double) -> CatID? {
+        if let f = fight {
+            if abs(x - f.centerX) <= cloudWidth / 2 { endFight() }
+            return nil
+        }
         for i in (0..<2).reversed() where x >= cats[i].x && x <= cats[i].x + catWidths[i] {
             jumpTimer[i] = Self.jumpDuration
             cats[i].bubbleRemaining = Self.bubbleDuration
@@ -109,7 +143,13 @@ public final class CatWorld {
                 cats[i].jumpHeight = 0
             }
         }
+        updateParticles(dt)
+        if case .fight = mode {} else if case .burst = mode {} else { checkFightStart() }
         switch mode {
+        case .fight(let baseX):
+            updateFight(baseX: baseX, dt)
+        case .burst(let remaining, let dirs):
+            updateBurst(remaining: remaining, dirs: dirs, dt)
         case .idle:
             if time >= nextChaseAt {
                 startChase(chaser: rng.int(below: 2), duration: rng.range(4, 8), second: false, reason: "timer")
@@ -126,6 +166,112 @@ public final class CatWorld {
             updateTogether(phase, dt)
         }
         for i in 0..<2 { cats[i].x = min(max(cats[i].x, 0), maxX(i)) }
+    }
+
+    // MARK: fight
+
+    private func isMoving(_ c: CatState) -> Bool { c.action == .walk || c.action == .run }
+
+    private func clampCloud(_ b: Double) -> Double {
+        let half = cloudWidth / 2 + 6
+        return min(max(b, half), max(half, width - half))
+    }
+
+    private func checkFightStart() {
+        guard fight == nil, !isSleepingTogether, time >= fightCooldownUntil,
+              !cats[0].isHidden, !cats[1].isHidden,
+              isMoving(cats[0]) || isMoving(cats[1]) else { return }
+        let ov = min(cats[0].x + catWidths[0], cats[1].x + catWidths[1]) - max(cats[0].x, cats[1].x)
+        guard ov >= 4 else { return }
+        let mid = ((cats[0].x + catWidths[0] / 2) + (cats[1].x + catWidths[1] / 2)) / 2
+        let base = clampCloud(mid)
+        if isChasing { isChasing = false; nextChaseAt = time + rng.range(20, 60) }
+        isSleepingTogether = false
+        if case .together = mode { nextTogetherAt = time + rng.range(120, 240) }
+        for i in 0..<2 { cats[i].isHidden = true; walkTarget[i] = nil; separateTarget[i] = nil }
+        fight = FightState(centerX: base, elapsed: 0, duration: rng.range(2.0, 3.5), bounce: 0)
+        mode = .fight(baseX: base)
+        dustAcc = 0; starAcc = 0; furAcc = 0
+    }
+
+    private func updateFight(baseX: Double, _ dt: Double) {
+        guard var f = fight else { mode = .idle; return }
+        f.elapsed += dt
+        f.centerX = baseX + 6 * sin(f.elapsed * 3)
+        f.bounce = abs(sin(f.elapsed * 12)) * 3
+        fight = f
+        if f.elapsed >= f.duration { endFight(); return }
+        // emit particles
+        dustAcc += 20 * dt; starAcc += 3 * dt; furAcc += 6 * dt
+        let half = cloudWidth / 2
+        while dustAcc >= 1 { dustAcc -= 1
+            let side: Double = rng.chance(0.5) ? 1 : -1
+            addParticle(.dust, x: f.centerX + side * half, y: rng.range(2, 22),
+                        vx: side * rng.range(20, 60), vy: rng.range(10, 40), life: rng.range(0.3, 0.7))
+        }
+        while starAcc >= 1 { starAcc -= 1
+            addParticle(.star, x: f.centerX + rng.range(-half * 0.6, half * 0.6), y: rng.range(18, 24),
+                        vx: rng.range(-15, 15), vy: rng.range(20, 40), life: rng.range(0.5, 0.8))
+        }
+        while furAcc >= 1 { furAcc -= 1
+            addParticle(rng.chance(0.5) ? .furGinger : .furWhite, x: f.centerX + rng.range(-half * 0.5, half * 0.5),
+                        y: rng.range(6, 18), vx: rng.range(-30, 30), vy: rng.range(20, 40), life: rng.range(0.6, 1.0))
+        }
+    }
+
+    private func addParticle(_ kind: Particle.Kind, x: Double, y: Double, vx: Double, vy: Double, life: Double) {
+        guard particles.count < Self.maxParticles else { return }
+        particles.append(Particle(kind: kind, x: x, y: y, vx: vx, vy: vy, life: life, maxLife: life))
+    }
+
+    private func updateParticles(_ dt: Double) {
+        guard !particles.isEmpty else { return }
+        var i = 0
+        while i < particles.count {
+            particles[i].life -= dt
+            particles[i].vy += Self.gravity * dt
+            particles[i].x += particles[i].vx * dt
+            particles[i].y += particles[i].vy * dt
+            let p = particles[i]
+            if p.life <= 0 || p.y < 0 || p.x < -10 || p.x > width + 10 { particles.remove(at: i) } else { i += 1 }
+        }
+    }
+
+    /// Ends the fight: pop burst, cats reappear on either side of the cloud and run apart.
+    private func endFight() {
+        guard let f = fight else { return }
+        fight = nil
+        for _ in 0..<15 {
+            let side: Double = rng.chance(0.5) ? 1 : -1
+            addParticle(.dust, x: f.centerX + rng.range(-cloudWidth / 2, cloudWidth / 2), y: rng.range(4, 20),
+                        vx: side * rng.range(20, 60), vy: rng.range(10, 40), life: rng.range(0.3, 0.7))
+        }
+        let leftIdx = cats[0].x <= cats[1].x ? 0 : 1
+        let rightIdx = 1 - leftIdx
+        let c = f.centerX
+        var lx = min(max(c - 2 - catWidths[leftIdx], 0), maxX(leftIdx))
+        var rx = min(max(c + 2, 0), maxX(rightIdx))
+        if rx < lx + catWidths[leftIdx] {           // squeezed at an edge: push the roomier side out
+            if lx <= 0 { rx = min(lx + catWidths[leftIdx] + 1, maxX(rightIdx)) }
+            else { lx = max(rx - catWidths[leftIdx] - 1, 0) }
+        }
+        cats[leftIdx].x = lx; cats[rightIdx].x = rx
+        cats[leftIdx].facingRight = false; cats[rightIdx].facingRight = true
+        for i in 0..<2 { cats[i].isHidden = false; setAction(i, .run) }
+        var dirs = [0.0, 0.0]
+        dirs[leftIdx] = -1; dirs[rightIdx] = 1
+        mode = .burst(remaining: rng.range(0.6, 1.0), dirs: dirs)
+        fightCooldownUntil = time + 5
+        nextChaseAt = max(nextChaseAt, time + 20)
+    }
+
+    private func updateBurst(remaining: Double, dirs: [Double], _ dt: Double) {
+        for i in 0..<2 { cats[i].x += dirs[i] * Self.fightRunSpeed * dt; setAction(i, .run) }
+        let left = remaining - dt
+        if left > 0 { mode = .burst(remaining: left, dirs: dirs); return }
+        mode = .idle
+        resetMood()
+        for i in 0..<2 where rng.chance(0.5) { setAction(i, .groom) }
     }
 
     // MARK: helpers
@@ -274,7 +420,12 @@ public final class CatWorld {
         let total = catWidths[0] + catWidths[1] + Self.sleepGap
         guard width >= total else { nextTogetherAt = time + rng.range(120, 240); return }
         let m = rng.range(0, width - total)
-        mode = .together(.approach([m, m + catWidths[0] + Self.sleepGap]))
+        // keep the current left/right order so approaching cats never cross each other
+        if cats[0].x <= cats[1].x {
+            mode = .together(.approach([m, m + catWidths[0] + Self.sleepGap]))
+        } else {
+            mode = .together(.approach([m + catWidths[1] + Self.sleepGap, m]))
+        }
         for i in 0..<2 { walkTarget[i] = nil; separateTarget[i] = nil }
     }
 
@@ -304,7 +455,8 @@ public final class CatWorld {
                 let waker = rem[0] <= rem[1] ? 0 : 1
                 isSleepingTogether = false
                 setAction(waker, .sit)
-                let away = rng.range(40, 100) * (waker == 0 ? -1 : 1)
+                let wakerIsLeft = cats[waker].x <= cats[1 - waker].x
+                let away = rng.range(40, 100) * (wakerIsLeft ? -1 : 1)
                 let t = min(max(cats[waker].x + away, 0), maxX(waker))
                 mode = .together(.wander(waker: waker, target: t))
             } else {
@@ -318,8 +470,8 @@ public final class CatWorld {
         case .returning(let waker):
             let o = 1 - waker
             setAction(waker, .walk)
-            let spot = waker == 0 ? cats[o].x - catWidths[0] - Self.sleepGap
-                                  : cats[o].x + catWidths[0] + Self.sleepGap
+            let spot = cats[waker].x <= cats[o].x ? cats[o].x - catWidths[waker] - Self.sleepGap
+                                                  : cats[o].x + catWidths[o] + Self.sleepGap
             if move(waker, to: spot, speed: Self.walkSpeed, dt: dt) {
                 // poke: the sleeper wakes up
                 mode = .idle

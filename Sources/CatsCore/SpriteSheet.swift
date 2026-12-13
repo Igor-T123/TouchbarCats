@@ -7,11 +7,15 @@ public struct SpriteFrame: Sendable {
     public let width: Int
     public let height: Int
     public let pixels: [UInt32?]   // row-major, top→bottom, RGBA 0xRRGGBBAA; nil = transparent
+    public init(width: Int, height: Int, pixels: [UInt32?]) {
+        self.width = width; self.height = height; self.pixels = pixels
+    }
 }
 
 public struct SpriteAnimation: Sendable {
     public let fps: Double
     public let frames: [SpriteFrame]
+    public init(fps: Double, frames: [SpriteFrame]) { self.fps = fps; self.frames = frames }
 }
 
 public struct CatSprites: Sendable {
@@ -101,5 +105,51 @@ public enum SpriteSheet {
             out[action] = SpriteAnimation(fps: fps, frames: frames)
         }
         return CatSprites(width: width, height: height, animations: out)
+    }
+
+    /// Loads `effects` (e.g. `fightCloud`). Each effect is one animation; its size is `frames[0].width/height`.
+    public static func loadEffects(from url: URL) throws -> [String: SpriteAnimation] {
+        let data = try Data(contentsOf: url)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let effects = root["effects"] as? [String: Any] else {
+            throw SpriteSheetError.invalid("missing \"effects\" object")
+        }
+        var out: [String: SpriteAnimation] = [:]
+        for (name, raw) in effects {
+            guard let e = raw as? [String: Any],
+                  let paletteRaw = e["palette"] as? [String: String],
+                  let fps = (e["fps"] as? NSNumber)?.doubleValue, fps > 0,
+                  let framesRaw = e["frames"] as? [[String]], !framesRaw.isEmpty else {
+                throw SpriteSheetError.invalid("effect \(name): missing or bad palette/fps/frames")
+            }
+            var palette: [Character: UInt32] = [:]
+            for (k, v) in paletteRaw {
+                guard k.count == 1, let ch = k.first else { throw SpriteSheetError.invalid("effect \(name): palette key \"\(k)\"") }
+                palette[ch] = try parseColor(v)
+            }
+            var frames: [SpriteFrame] = []
+            var width = 0, height = 0
+            for rows in framesRaw {
+                guard let first = rows.first, !first.isEmpty else {
+                    throw SpriteSheetError.invalid("effect \(name): empty frame")
+                }
+                if width == 0 { width = first.count; height = rows.count }
+                guard first.count == width, rows.count == height else {
+                    throw SpriteSheetError.invalid("effect \(name): frame size mismatch")
+                }
+                var px: [UInt32?] = []
+                for row in rows {
+                    guard row.count == width else { throw SpriteSheetError.invalid("effect \(name): ragged row") }
+                    for ch in row {
+                        if ch == "." { px.append(nil) }
+                        else if let c = palette[ch] { px.append(c) }
+                        else { throw SpriteSheetError.invalid("effect \(name): unknown palette key \"\(ch)\"") }
+                    }
+                }
+                frames.append(SpriteFrame(width: width, height: height, pixels: px))
+            }
+            out[name] = SpriteAnimation(fps: fps, frames: frames)
+        }
+        return out
     }
 }

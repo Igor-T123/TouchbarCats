@@ -127,5 +127,36 @@
     }
    }
   }
+ },
+ "effects": {
+  "fightCloud": {
+   "palette": {
+    "a": "#D9D2C5",
+    "b": "#B8AE9E"
+   },
+   "fps": 12,
+   "frames": [
+    [
+     "aabbaa",
+     "abaaba",
+     "aabbaa"
+    ],
+    [
+     "abaaba",
+     "aabbaa",
+     "abaaba"
+    ],
+    [
+     "aaaaaa",
+     "abbbba",
+     "aaaaaa"
+    ],
+    [
+     "bbaabb",
+     "aaaaaa",
+     "bbaabb"
+    ]
+   ]
+  }
  }
 }

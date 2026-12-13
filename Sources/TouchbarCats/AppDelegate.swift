@@ -19,7 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             problem = "Touch Bar niedostępny"
         }
         if let sprites, TouchBarBridge.isAvailable {
-            let c = CatsTouchBarController(sprites: sprites)
+            let c = CatsTouchBarController(sprites: sprites, fightCloud: Self.loadFightCloud())
             controller = c
             var notes: [String] = []
             if !TouchBarBridge.hasControlStripSymbol {
@@ -32,6 +32,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusMenu = StatusMenu(controller: nil, problem: problem)
         }
         statusMenu?.refresh()
+    }
+
+    /// The fight cloud is optional: without it the view draws a procedural beige disc.
+    private static func loadFightCloud() -> SpriteAnimation? {
+        do {
+            if let cloud = try SpriteSheet.loadEffects(from: spritesURL())["fightCloud"] { return cloud }
+            TouchBarBridge.log("effects.fightCloud missing; using procedural cloud")
+        } catch {
+            TouchBarBridge.log("effects load failed (\(error)); using procedural cloud")
+        }
+        return nil
     }
 
     private static func spritesURL() -> URL {

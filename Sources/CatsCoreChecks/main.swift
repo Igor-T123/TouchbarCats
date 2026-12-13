@@ -216,6 +216,146 @@ func checkPokeSwapAndSleepDuration() {
     check("checkSleepTogetherDuration", durOK && gapOK && episodes > 0)
 }
 
+// MARK: Task 4B: fight cloud
+
+struct FightObs { var start: Double; var end: Double? }
+
+func overlapOf(_ a: CatState, _ b: CatState) -> Double {
+    min(a.x + widths[a.id]!, b.x + widths[b.id]!) - max(a.x, b.x)
+}
+
+func checkLoadEffects() {
+    var ok = false
+    do {
+        let fx = try SpriteSheet.loadEffects(from: fixtureURL("mini.json"))
+        if let a = fx["fightCloud"] {
+            ok = a.fps == 12 && a.frames.count == 4 && a.frames[0].width == 6 && a.frames[0].height == 3
+                && a.frames[0].pixels.count == 18 && a.frames[0].pixels[0] == 0xD9D2C5FF
+        }
+    } catch { print("error: \(error)") }
+    // sheet without effects must throw from loadEffects but load() still works
+    let json = """
+    {"cats":{}}
+    """
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("noeffects-\(UUID().uuidString).json")
+    try? json.write(to: url, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: url) }
+    var threw = false
+    do { _ = try SpriteSheet.loadEffects(from: url) } catch { threw = true }
+    check("checkLoadEffects", ok && threw)
+}
+
+func checkFightStartsOnContact() {
+    var fights = 0, ok = true
+    for seed in 1...10 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        var was = false
+        for _ in 0..<(30 * 60 * 30) {
+            w.step(dt: dt)
+            if w.isFighting && !was {
+                fights += 1
+                if overlapOf(w.cats[0], w.cats[1]) < 4 - 1e-9 { ok = false }
+            }
+            was = w.isFighting
+        }
+    }
+    check("checkFightStartsOnContact", ok && fights >= 1)
+}
+
+func checkFightLifecycle() {
+    var fights = 0, ok = true
+    for seed in 1...10 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        var was = false, dur = 0.0
+        var after: Int? = nil          // steps since end
+        var gapAtEnd = 0.0
+        for _ in 0..<(30 * 60 * 30) {
+            w.step(dt: dt)
+            let g = w.cats[0], c = w.cats[1]
+            if w.isFighting {
+                dur += dt
+                if !(g.isHidden && c.isHidden) { ok = false }
+            } else if was {
+                fights += 1
+                if dur < 2.0 - dt || dur > 3.5 + dt { ok = false }
+                dur = 0
+                if g.isHidden || c.isHidden { ok = false }
+                let left = g.x <= c.x ? g : c, right = g.x <= c.x ? c : g
+                if left.facingRight || !right.facingRight { ok = false }
+                if left.action != .run || right.action != .run { ok = false }
+                after = 0
+                gapAtEnd = max(c.x - (g.x + widths[.ginger]!), g.x - (c.x + widths[.calico]!))
+            } else if let n = after {
+                after = n + 1
+                if n + 1 == 9 {   // 0.3 s later they are further apart
+                    let gap = max(c.x - (g.x + widths[.ginger]!), g.x - (c.x + widths[.calico]!))
+                    if gap <= gapAtEnd { ok = false }
+                }
+                if n + 1 >= 36 {  // 1.2 s later no sprite overlap
+                    if overlapOf(g, c) > 0 { ok = false }
+                    after = nil
+                }
+            }
+            was = w.isFighting
+        }
+    }
+    check("checkFightLifecycle", ok && fights >= 3)
+}
+
+func checkNoPassThrough() {
+    var ok = true
+    for seed in 1...10 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        var run = 0
+        for _ in 0..<(30 * 60 * 30) {
+            w.step(dt: dt)
+            let g = w.cats[0], c = w.cats[1]
+            let moving = { (a: CatAction) in a == .walk || a == .run }
+            if !w.isFighting && moving(g.action) && moving(c.action) && overlapOf(g, c) >= 4 {
+                run += 1
+                if run > 1 { ok = false }
+            } else { run = 0 }
+        }
+    }
+    check("checkNoPassThrough", ok)
+}
+
+func checkParticlesBounded() {
+    var ok = true, seen = false
+    for seed in 1...10 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        for _ in 0..<(30 * 60 * 30) {
+            w.step(dt: dt)
+            if w.particles.count > 60 { ok = false }
+            if !w.particles.isEmpty { seen = true }
+            for p in w.particles where !(p.life > 0 && p.y >= 0 && p.x >= -10 && p.x <= w.width + 10) { ok = false }
+        }
+    }
+    check("checkParticlesBounded", ok && seen)
+}
+
+func checkTapCloudEndsFight() {
+    var ok = false
+    for seed in 1...10 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        var n = 0
+        while !w.isFighting && n < 30 * 60 * 30 { w.step(dt: dt); n += 1 }
+        guard let f = w.fight else { continue }
+        // outside the cloud: fight continues
+        let farX = f.centerX < w.width / 2 ? f.centerX + 300 : f.centerX - 300
+        let miss = w.tap(atX: farX)
+        var good = miss == nil && w.isFighting
+        let hit = w.tap(atX: f.centerX)
+        good = good && hit == nil && !w.isFighting && w.fight == nil
+        good = good && w.cats.allSatisfy { !$0.isHidden } && w.particles.count >= 10 && w.particles.count <= 60
+        w.step(dt: dt)
+        good = good && !w.isFighting
+        ok = good
+        break
+    }
+    check("checkTapCloudEndsFight", ok)
+}
+
 checkLoadFixture()
 checkLoadRejectsRagged()
 checkCatsStayInBounds()
@@ -228,4 +368,10 @@ checkLargeDtIsClamped()
 checkNoIdleOverlap()
 checkResizeSameWidthKeepsMode()
 checkPokeSwapAndSleepDuration()
+checkLoadEffects()
+checkFightStartsOnContact()
+checkFightLifecycle()
+checkNoPassThrough()
+checkParticlesBounded()
+checkTapCloudEndsFight()
 exit(failures == 0 ? 0 : 1)

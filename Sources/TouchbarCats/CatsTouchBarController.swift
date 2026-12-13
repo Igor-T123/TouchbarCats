@@ -20,8 +20,8 @@ final class CatsTouchBarController: NSObject, NSTouchBarDelegate {
     private(set) var isShown = false
     var onChange: ((Bool) -> Void)?
 
-    init(sprites: [CatID: CatSprites]) {
-        view = CatsView(sprites: sprites)
+    init(sprites: [CatID: CatSprites], fightCloud: SpriteAnimation?) {
+        view = CatsView(sprites: sprites, fightCloud: fightCloud)
         super.init()
         touchBar.delegate = self
         touchBar.defaultItemIdentifiers = [Self.catsID]
