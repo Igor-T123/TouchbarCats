@@ -56,6 +56,13 @@ function buildGallery(cats) {
   return entries;
 }
 
+// Always a valid index, even for negative or NaN time.
+function frameIndex(t, a) {
+  const n = a.frames.length;
+  const i = Math.floor(t * a.fps);
+  return Number.isFinite(i) ? ((i % n) + n) % n : 0;
+}
+
 // ---- simulated Touch Bar -------------------------------------------------
 class Actor {
   constructor(cat, x) {
@@ -77,7 +84,7 @@ class Actor {
   }
   draw(ctx) {
     const a = this.cat.anims[this.anim];
-    const f = a.frames[Math.floor(this.animT * a.fps) % a.frames.length];
+    const f = a.frames[frameIndex(this.animT, a)];
     const y = BAR_H - this.cat.h;
     ctx.save();
     if (this.dir < 0) {
@@ -193,10 +200,10 @@ async function main() {
   const barTick = startBar(cats, document.getElementById('status'));
   let last = performance.now();
   function frame(now) {
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
     last = now;
     for (const e of gallery) {
-      const f = e.a.frames[Math.floor(now / 1000 * e.a.fps) % e.a.frames.length];
+      const f = e.a.frames[frameIndex(now / 1000, e.a)];
       e.ctx.clearRect(0, 0, e.w, e.h);
       e.ctx.drawImage(f, 0, 0);
     }
