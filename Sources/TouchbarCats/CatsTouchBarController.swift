@@ -17,6 +17,7 @@ final class CatsTouchBarController: NSObject, NSTouchBarDelegate {
     /// (guards against isVisible being unreliable for system-modal bars).
     private var seenVisible = false
 
+    private var isShutDown = false
     private(set) var isShown = false
     var onChange: ((Bool) -> Void)?
 
@@ -58,6 +59,23 @@ final class CatsTouchBarController: NSObject, NSTouchBarDelegate {
                 TouchBarBridge.present(self.touchBar, trayIdentifier: Self.pawID)
             }
         }
+    }
+
+    /// Idempotent cleanup for quit: stop timers, dismiss the bar, remove the paw from the Control Strip.
+    func shutdown() {
+        guard !isShutDown else { return }
+        isShutDown = true
+        stopAnimation()
+        watchdog?.invalidate()
+        watchdog = nil
+        for o in observers { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        observers.removeAll()
+        guard TouchBarBridge.isAvailable else { return }
+        TouchBarBridge.dismiss(touchBar)
+        isShown = false
+        TouchBarBridge.setControlStripPresence(Self.pawID, false)
+        if let paw = pawItem { TouchBarBridge.removeSystemTrayItem(paw) }
+        TouchBarBridge.log("shutdown dismissed bar, removed paw")
     }
 
     @objc private func pawTapped() {

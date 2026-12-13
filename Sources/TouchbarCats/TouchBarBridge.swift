@@ -15,6 +15,7 @@ enum TouchBarBridge {
     private static let selAddTray = NSSelectorFromString("addSystemTrayItem:")
     private static let selPresentPlacement = NSSelectorFromString("presentSystemModalTouchBar:placement:systemTrayItemIdentifier:")
     private static let selPresent = NSSelectorFromString("presentSystemModalTouchBar:systemTrayItemIdentifier:")
+    private static let selRemoveTray = NSSelectorFromString("removeSystemTrayItem:")
     private static let selDismiss = NSSelectorFromString("dismissSystemModalTouchBar:")
     private static let selMinimize = NSSelectorFromString("minimizeSystemModalTouchBar:")
 
@@ -84,6 +85,15 @@ enum TouchBarBridge {
         guard isAvailable, classResponds(NSTouchBarItem.self, selAddTray) else { return }
         _ = (NSTouchBarItem.self as AnyObject).perform(selAddTray, with: item)
         log("addSystemTrayItem: called for \(item.identifier.rawValue)")
+    }
+
+    static func removeSystemTrayItem(_ item: NSTouchBarItem) {
+        guard isAvailable, classResponds(NSTouchBarItem.self, selRemoveTray) else {
+            log("removeSystemTrayItem skipped (selector missing or unavailable)")
+            return
+        }
+        _ = (NSTouchBarItem.self as AnyObject).perform(selRemoveTray, with: item)
+        log("removeSystemTrayItem: called for \(item.identifier.rawValue)")
     }
 
     static func present(_ bar: NSTouchBar, trayIdentifier: NSTouchBarItem.Identifier) {

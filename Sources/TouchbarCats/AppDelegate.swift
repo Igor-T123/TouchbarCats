@@ -5,8 +5,16 @@ import CatsCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: CatsTouchBarController?
     private var statusMenu: StatusMenu?
+    private var sigtermSource: DispatchSourceSignal?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // SIGTERM (pkill) goes through the normal terminate path so cleanup runs.
+        signal(SIGTERM, SIG_IGN)
+        let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+        src.setEventHandler { NSApp.terminate(nil) }
+        src.resume()
+        sigtermSource = src
+
         var problem: String?
         var sprites: [CatID: CatSprites]?
         do {
@@ -32,6 +40,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             statusMenu = StatusMenu(controller: nil, problem: problem)
         }
         statusMenu?.refresh()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        controller?.shutdown()
     }
 
     /// The fight cloud is optional: without it the view draws a procedural beige disc.
