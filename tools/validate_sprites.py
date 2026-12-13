@@ -15,8 +15,14 @@ def validate(doc):
     cats = doc.get("cats") if isinstance(doc, dict) else None
     if not isinstance(cats, dict) or not cats:
         return ["top level must be {\"cats\": {...}}"], 0, 0
+    for need in ("ginger", "calico"):
+        if need not in cats:
+            errors.append(f"missing cat {need!r}")
     for cname, cat in cats.items():
         where = f"{cname}"
+        if not isinstance(cat, dict):
+            errors.append(f"{where}: cat must be an object")
+            continue
         palette = cat.get("palette")
         if not isinstance(palette, dict) or not palette:
             errors.append(f"{where}: missing or empty palette")
@@ -36,6 +42,9 @@ def validate(doc):
         size = None
         for aname, anim in anims.items():
             awhere = f"{where}/{aname}"
+            if not isinstance(anim, dict):
+                errors.append(f"{awhere}: animation must be an object")
+                continue
             fps = anim.get("fps")
             if not isinstance(fps, (int, float)) or isinstance(fps, bool) or fps <= 0:
                 errors.append(f"{awhere}: fps must be a positive number")
@@ -66,7 +75,58 @@ def validate(doc):
                     size = (w, h, fwhere)
                 elif (w, h) != size[:2]:
                     errors.append(f"{fwhere}: size {w}x{h} differs from {size[2]} {size[0]}x{size[1]}")
+    frames_total += validate_effects(doc, errors)
     return errors, len(cats), frames_total
+
+
+def validate_effects(doc, errors):
+    fx = doc.get("effects")
+    cloud = fx.get("fightCloud") if isinstance(fx, dict) else None
+    if not isinstance(cloud, dict):
+        errors.append("effects.fightCloud: missing")
+        return 0
+    where = "effects.fightCloud"
+    palette = cloud.get("palette")
+    if not isinstance(palette, dict) or not palette:
+        errors.append(f"{where}: missing or empty palette")
+        palette = {}
+    for key, colour in palette.items():
+        if len(key) != 1 or key == ".":
+            errors.append(f"{where}: bad palette key {key!r}")
+        if not isinstance(colour, str) or not HEX.match(colour):
+            errors.append(f"{where}: palette {key!r} has bad hex colour {colour!r}")
+    fps = cloud.get("fps")
+    if not isinstance(fps, (int, float)) or isinstance(fps, bool) or fps <= 0:
+        errors.append(f"{where}: fps must be a positive number")
+    frames = cloud.get("frames")
+    if not isinstance(frames, list) or not frames:
+        errors.append(f"{where}: no frames")
+        return 0
+    if len(frames) < 4:
+        errors.append(f"{where}: needs >= 4 frames, has {len(frames)}")
+    size = None
+    for i, frame in enumerate(frames):
+        fw = f"{where}[{i}]"
+        if not isinstance(frame, list) or not frame or not all(isinstance(r, str) for r in frame):
+            errors.append(f"{fw}: frame must be a non-empty array of strings")
+            continue
+        widths = {len(r) for r in frame}
+        if len(widths) != 1:
+            errors.append(f"{fw}: ragged rows (widths {sorted(widths)})")
+        for y, row in enumerate(frame):
+            for x, ch in enumerate(row):
+                if ch != "." and ch not in palette:
+                    errors.append(f"{fw}: unknown char {ch!r} at row {y} col {x}")
+        w, h = max(widths), len(frame)
+        if not 44 <= w <= 56:
+            errors.append(f"{fw}: width {w} not in 44..56")
+        if h > MAX_HEIGHT:
+            errors.append(f"{fw}: height {h} > {MAX_HEIGHT}")
+        if size is None:
+            size = (w, h, fw)
+        elif (w, h) != size[:2]:
+            errors.append(f"{fw}: size {w}x{h} differs from {size[2]} {size[0]}x{size[1]}")
+    return len(frames)
 
 
 def main():

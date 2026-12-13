@@ -19,6 +19,15 @@ function renderFrame(rows, palette) {
   return c;
 }
 
+function loadEffects(json) {
+  const fx = {};
+  for (const [name, e] of Object.entries(json.effects || {})) {
+    const frames = e.frames.map(f => renderFrame(f, e.palette));
+    fx[name] = { anims: { loop: { fps: e.fps, frames } }, w: frames[0].width, h: frames[0].height };
+  }
+  return fx;
+}
+
 function loadCats(json) {
   const cats = {};
   for (const [name, cat] of Object.entries(json.cats)) {
@@ -34,10 +43,11 @@ function loadCats(json) {
   return cats;
 }
 
-function buildGallery(cats) {
+function buildGallery(cats, effects) {
   const root = document.getElementById('gallery');
   const entries = [];
-  for (const [name, cat] of Object.entries(cats)) {
+  const all = Object.entries(cats).concat(Object.entries(effects).map(([n, e]) => ['effect ' + n, e]));
+  for (const [name, cat] of all) {
     for (const [an, a] of Object.entries(cat.anims)) {
       const box = document.createElement('div');
       box.className = 'anim';
@@ -69,6 +79,7 @@ class Actor {
     this.cat = cat; this.x = x; this.dir = 1;
     this.anim = 'walk'; this.animT = 0;
     this.speed = 0;          // px/s along dir
+    this.hidden = false;
     this.timer = 2 + Math.random() * 3;
   }
   set(anim, speed) {
@@ -83,6 +94,7 @@ class Actor {
     if (this.x > max) { this.x = max; if (bounce) this.dir = -1; }
   }
   draw(ctx) {
+    if (this.hidden) return;
     const a = this.cat.anims[this.anim];
     const f = a.frames[frameIndex(this.animT, a)];
     const y = BAR_H - this.cat.h;
@@ -98,7 +110,7 @@ class Actor {
   }
 }
 
-function startBar(cats, status) {
+function startBar(cats, effects, status) {
   const canvas = document.getElementById('bar');
   const ctx = canvas.getContext('2d');
   ctx.imageSmoothingEnabled = false;
@@ -180,24 +192,107 @@ function startBar(cats, status) {
     }
   }
 
+
+  // ---- fight: run together -> cloud with particles -> burst apart ----
+  const cloud = effects.fightCloud;
+  let particles = [];
+  function spawn(kind, x, y, vx, vy, life) { if (particles.length < 60) particles.push({ kind, x, y, vx, vy, life, max: life }); }
+  function rnd(a, b) { return a + Math.random() * (b - a); }
+  function startFight() {
+    const [l, r] = ginger.x <= calico.x ? [ginger, calico] : [calico, ginger];
+    l.dir = 1; r.dir = -1;
+    actors.forEach(a => { a.hidden = false; a.set('run', 130); });
+    particles = [];
+    scene = { phase: 'approach', t: 0, acc: { dust: 0, star: 0, fur: 0 } };
+    mode = 'fight';
+    setStatus('Bójka…');
+  }
+  function endCloud(s) {
+    const [l, r] = ginger.x <= calico.x ? [ginger, calico] : [calico, ginger];
+    for (let i = 0; i < 15; i++) spawn('dust', s.cx + rnd(-14, 14), rnd(2, 14), rnd(-60, 60), rnd(10, 40), rnd(0.3, 0.7));
+    l.x = s.cx - l.cat.w - 2; l.dir = -1;
+    r.x = s.cx + 2; r.dir = 1;
+    l.x = Math.max(0, Math.min(BAR_W - l.cat.w, l.x));
+    r.x = Math.max(0, Math.min(BAR_W - r.cat.w, r.x));
+    actors.forEach(a => { a.hidden = false; a.set('run', 110); });
+    s.phase = 'burst'; s.t = 0;
+  }
+  function fightStep(dt) {
+    const s = scene;
+    s.t += dt;
+    if (s.phase === 'approach') {
+      actors.forEach(a => a.update(dt, false));
+      const [l, r] = ginger.x <= calico.x ? [ginger, calico] : [calico, ginger];
+      const overlap = Math.min(l.x + l.cat.w, r.x + r.cat.w) - Math.max(l.x, r.x);
+      if (overlap >= 4 || s.t > 8) {
+        const mid = (l.x + l.cat.w / 2 + r.x + r.cat.w / 2) / 2;
+        s.cx0 = Math.max(cloud.w / 2, Math.min(BAR_W - cloud.w / 2, mid));
+        s.cx = s.cx0; s.phase = 'cloud'; s.t = 0; s.dur = 2.5;
+        actors.forEach(a => { a.hidden = true; a.speed = 0; });
+      }
+    } else if (s.phase === 'cloud') {
+      s.cx = Math.max(cloud.w / 2, Math.min(BAR_W - cloud.w / 2, s.cx0 + 6 * Math.sin(s.t * 3)));
+      s.bounce = Math.abs(Math.sin(s.t * 12)) * 3;
+      const em = (k, rate, f) => { s.acc[k] += rate * dt; while (s.acc[k] >= 1) { s.acc[k] -= 1; f(); } };
+      em('dust', 20, () => { const sd = Math.random() < .5 ? -1 : 1; spawn('dust', s.cx + sd * cloud.w / 2 * rnd(.6, 1), rnd(2, 20), sd * rnd(20, 60), rnd(10, 40), rnd(0.3, 0.7)); });
+      em('star', 3, () => spawn('star', s.cx + rnd(-16, 16), 24 + rnd(0, 3), rnd(-10, 10), rnd(20, 40), rnd(0.5, 0.8)));
+      em('fur', 6, () => spawn(Math.random() < .5 ? 'furG' : 'furW', s.cx + rnd(-14, 14), rnd(8, 20), rnd(-40, 40), rnd(10, 40), rnd(0.6, 1.0)));
+      if (s.t >= s.dur) endCloud(s);
+    } else {
+      actors.forEach(a => a.update(dt, false));
+      if (s.t > 0.8) { mode = 'wander'; actors.forEach(a => { a.timer = 0.3; a.set('sit', 0); }); setStatus(''); }
+    }
+  }
+  function stepParticles(dt) {
+    for (const p of particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.vy -= 80 * dt; p.life -= dt; }
+    particles = particles.filter(p => p.life > 0 && p.y >= 0 && p.x > -10 && p.x < BAR_W + 10);
+  }
+  const PCOL = { dust: ['#D9D2C5', '#B8AE9E'], furG: '#E58A2E', furW: '#F6E7D2', star: '#FFD84A' };
+  function drawFight(ctx) {
+    const s = scene;
+    if (mode === 'fight' && s.phase === 'cloud') {
+      const a = cloud.anims.loop;
+      const f = a.frames[frameIndex(s.t, a)];
+      const top = 30 - cloud.h - Math.min(s.bounce, 30 - cloud.h);
+      ctx.save();
+      if (Math.floor(s.t / 0.25) % 2) { ctx.translate(Math.round(s.cx) + cloud.w / 2, top); ctx.scale(-1, 1); ctx.drawImage(f, 0, 0); }
+      else ctx.drawImage(f, Math.round(s.cx - cloud.w / 2), top);
+      ctx.restore();
+    }
+    for (const p of particles) {
+      const x = Math.round(p.x), y = Math.round(BAR_H - p.y);
+      if (p.kind === 'star') {
+        ctx.fillStyle = PCOL.star; ctx.fillRect(x - 1, y, 3, 1); ctx.fillRect(x, y - 1, 1, 3);
+        ctx.fillStyle = '#FFFFFF'; ctx.fillRect(x, y, 1, 1);
+      } else if (p.kind === 'dust') {
+        ctx.fillStyle = PCOL.dust[(Math.floor(p.max * 100) % 2)]; const z = p.life > p.max / 2 ? 2 : 1; ctx.fillRect(x, y, z, z);
+      } else { ctx.fillStyle = PCOL[p.kind]; ctx.fillRect(x, y, 1, 1); }
+    }
+  }
+  document.getElementById('fight').onclick = startFight;
   document.getElementById('chase').onclick = startChase;
   document.getElementById('sleep').onclick = startSleep;
 
   return function tick(dt) {
     if (mode === 'wander') actors.forEach(a => wander(a, dt));
     else if (mode === 'chase') chaseStep(dt);
+    else if (mode === 'fight') fightStep(dt);
     else sleepStep(dt);
+    stepParticles(dt);
     ctx.clearRect(0, 0, BAR_W, BAR_H);
     actors.forEach(a => a.draw(ctx));
+    drawFight(ctx);
   };
 }
 
 async function main() {
   const res = await fetch('../Sprites/cats.json');
   if (!res.ok) throw new Error('cats.json: HTTP ' + res.status);
-  const cats = loadCats(await res.json());
-  const gallery = buildGallery(cats);
-  const barTick = startBar(cats, document.getElementById('status'));
+  const json = await res.json();
+  const cats = loadCats(json);
+  const effects = loadEffects(json);
+  const gallery = buildGallery(cats, effects);
+  const barTick = startBar(cats, effects, document.getElementById('status'));
   let last = performance.now();
   function frame(now) {
     const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));

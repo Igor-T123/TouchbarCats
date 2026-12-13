@@ -7,8 +7,8 @@
   body { background: #000; color: #ddd; font: 14px -apple-system, Helvetica, Arial, sans-serif; margin: 16px; }
   h1, h2 { font-weight: 600; margin: 18px 0 8px; }
   canvas { image-rendering: pixelated; image-rendering: crisp-edges; }
-  #bar-wrap { overflow-x: auto; border: 1px solid #333; border-radius: 6px; padding: 8px; background: #111; }
-  #bar { background: #000; border-radius: 24px; display: block; width: 3255px; height: 90px; }
+  #bar-wrap { border: 1px solid #333; border-radius: 6px; padding: 8px; background: #111; }
+  #bar { background: #000; border-radius: 24px; display: block; width: 100%; height: auto; image-rendering: pixelated; image-rendering: crisp-edges; }
   button { font: inherit; padding: 6px 14px; margin: 8px 8px 0 0; border-radius: 6px; border: 1px solid #555; background: #222; color: #eee; cursor: pointer; }
   button:hover { background: #333; }
   #gallery { display: flex; flex-wrap: wrap; gap: 14px 28px; }
@@ -19,10 +19,11 @@
 </style>
 </head>
 <body>
-<h1>Touch Bar (1085 × 30 pt, skala 3×)</h1>
+<h1>Touch Bar (1085 × 30 pt, skalowany do szerokości strony)</h1>
 <div id="bar-wrap"><canvas id="bar" width="1085" height="30"></canvas></div>
 <button id="chase">Gonitwa</button>
 <button id="sleep">Śpią razem</button>
+<button id="fight">Bójka</button>
 <span id="status"></span>
 <h1>Wszystkie animacje (skala 8×)</h1>
 <div id="gallery"></div>
