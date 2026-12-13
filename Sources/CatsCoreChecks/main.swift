@@ -117,10 +117,11 @@ func checkTap() {
     let g = w.cats[0]
     let hit = w.tap(atX: g.x + 20)
     var ok = hit == .ginger
-    for _ in 0..<6 { w.step(dt: 0.0333) }   // ~0.2 s
+    var peak = 0.0
+    for _ in 0..<20 { w.step(dt: 0.01); peak = max(peak, w.cats[0].jumpHeight) }   // 0.2 s
     ok = ok && w.cats[0].jumpHeight > 0 && w.cats[0].bubbleRemaining > 0
-    for _ in 0..<12 { w.step(dt: 0.0333) }  // ~0.6 s total
-    ok = ok && w.cats[0].jumpHeight == 0
+    for _ in 0..<40 { w.step(dt: 0.01); peak = max(peak, w.cats[0].jumpHeight) }   // 0.6 s total
+    ok = ok && w.cats[0].jumpHeight == 0 && abs(peak - 8) <= 0.5
     // far from any cat
     let w2 = makeWorld()
     let miss = w2.tap(atX: w2.cats.map { $0.x }.max()! + 200)
@@ -154,6 +155,67 @@ func checkLargeDtIsClamped() {
     check("checkLargeDtIsClamped", ok)
 }
 
+func checkNoIdleOverlap() {
+    var ok = true
+    for seed in 1...5 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        var run = 0.0
+        for _ in 0..<(30 * 60 * 30) {
+            w.step(dt: dt)
+            let still = { (a: CatAction) in a == .sit || a == .groom || a == .sleep }
+            let g = w.cats[0], c = w.cats[1]
+            if still(g.action) && still(c.action) && !w.isSleepingTogether
+                && g.x < c.x + widths[.calico]! && c.x < g.x + widths[.ginger]! {
+                run += dt
+                if run > 1.5 { ok = false }
+            } else { run = 0 }
+        }
+    }
+    check("checkNoIdleOverlap", ok)
+}
+
+func checkResizeSameWidthKeepsMode() {
+    let w = makeWorld()
+    var ok = false
+    for _ in 0..<(10 * 60 * 30) {
+        w.step(dt: dt)
+        if w.isSleepingTogether {
+            w.resize(width: 1000)
+            w.resize(width: 1000.2)
+            ok = w.isSleepingTogether
+            break
+        }
+    }
+    check("checkResizeSameWidthKeepsMode", ok)
+}
+
+func checkPokeSwapAndSleepDuration() {
+    var reasons = Set<String>()
+    var durOK = true, gapOK = true, episodes = 0
+    for seed in 1...10 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        var was = false, dur = 0.0
+        for _ in 0..<(30 * 60 * 30) {
+            w.step(dt: dt)
+            if w.isChasing { reasons.insert(w.lastChaseReason) }
+            if w.isSleepingTogether {
+                dur += dt
+                let g = w.cats[0], c = w.cats[1]
+                let gap = max(c.x - (g.x + widths[.ginger]!), g.x - (c.x + widths[.calico]!))
+                if g.action != .sleep || c.action != .sleep || gap < -1e-9 || gap > 4 { gapOK = false }
+            } else if was {
+                episodes += 1
+                if dur < 15 - dt || dur > 40 + dt { durOK = false }
+                dur = 0
+            }
+            if !w.isSleepingTogether { dur = 0 }
+            was = w.isSleepingTogether
+        }
+    }
+    check("checkPokeAndSwapOccur", reasons.contains("poke") && reasons.contains("swap"))
+    check("checkSleepTogetherDuration", durOK && gapOK && episodes > 0)
+}
+
 checkLoadFixture()
 checkLoadRejectsRagged()
 checkCatsStayInBounds()
@@ -163,4 +225,7 @@ checkSleepTogether()
 checkTap()
 checkResizeClampsCats()
 checkLargeDtIsClamped()
+checkNoIdleOverlap()
+checkResizeSameWidthKeepsMode()
+checkPokeSwapAndSleepDuration()
 exit(failures == 0 ? 0 : 1)

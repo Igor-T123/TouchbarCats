@@ -41,6 +41,7 @@ public final class CatWorld {
     private var moodRemaining: [Double] = [0, 0]
     private var walkTarget: [Double?] = [nil, nil]
     private var jumpTimer: [Double] = [0, 0]
+    private var separateTarget: [Double?] = [nil, nil]
     private var nextChaseAt = 0.0
     private var nextTogetherAt = 0.0
 
@@ -65,13 +66,22 @@ public final class CatWorld {
     // MARK: public API
 
     public func resize(width newWidth: Double) {
-        width = max(0, newWidth)
+        let nw = max(0, newWidth)
+        if abs(nw - width) < 0.5 { return }          // layout passes call this often
+        width = nw
+        var moved = false
         for i in 0..<2 {
-            cats[i].x = min(max(cats[i].x, 0), maxX(i))
+            let c = min(max(cats[i].x, 0), maxX(i))
+            if c != cats[i].x { moved = true }
+            cats[i].x = c
             if let t = walkTarget[i] { walkTarget[i] = min(max(t, 0), maxX(i)) }
+            if let t = separateTarget[i] { separateTarget[i] = min(max(t, 0), maxX(i)) }
         }
-        if case .together = mode {          // meeting points may no longer fit
-            endTogether()
+        if case .together(let phase) = mode {
+            // abort only if the meeting no longer fits
+            var fits = !moved
+            if case .approach(let t) = phase { fits = fits && t[0] <= maxX(0) && t[1] <= maxX(1) }
+            if !fits { endTogether() }
         }
     }
 
@@ -106,7 +116,10 @@ public final class CatWorld {
             } else if time >= nextTogetherAt {
                 startTogether()
             }
-            if case .idle = mode { for i in 0..<2 { updateIdle(i, dt) } }
+            if case .idle = mode {
+                separateIfStacked()
+                for i in 0..<2 { updateIdle(i, dt) }
+            }
         case .chase(let chaser, let remaining, let second):
             updateChase(chaser: chaser, remaining: remaining, second: second, dt: dt)
         case .together(let phase):
@@ -142,7 +155,7 @@ public final class CatWorld {
     }
 
     private func resetMood(_ lo: Double = 2, _ hi: Double = 4) {
-        for i in 0..<2 { moodRemaining[i] = rng.range(lo, hi); walkTarget[i] = nil; setAction(i, .sit) }
+        for i in 0..<2 { moodRemaining[i] = rng.range(lo, hi); walkTarget[i] = nil; separateTarget[i] = nil; setAction(i, .sit) }
     }
 
     // MARK: idle
@@ -176,7 +189,35 @@ public final class CatWorld {
         if choice == .walk { pickWalkTarget(i) }
     }
 
+    private func isMoving(_ i: Int) -> Bool { cats[i].action == .walk || cats[i].action == .run }
+
+    /// If neither cat is moving and the sprites overlap, the more central cat walks clear.
+    private func separateIfStacked() {
+        guard separateTarget[0] == nil, separateTarget[1] == nil,
+              !isMoving(0), !isMoving(1), catsOverlap() else { return }
+        let mid = width / 2
+        let m = abs(cats[0].x + catWidths[0] / 2 - mid) <= abs(cats[1].x + catWidths[1] / 2 - mid) ? 0 : 1
+        let o = 1 - m
+        let left = cats[o].x - catWidths[m] - Self.sleepGap
+        let right = cats[o].x + catWidths[o] + Self.sleepGap
+        let preferLeft = cats[m].x + catWidths[m] / 2 <= cats[o].x + catWidths[o] / 2
+        let ok = { (t: Double) in t >= 0 && t <= self.maxX(m) }
+        let target = preferLeft ? (ok(left) ? left : right) : (ok(right) ? right : left)
+        separateTarget[m] = min(max(target, 0), maxX(m))
+        walkTarget[m] = nil
+        setAction(m, .walk)
+        cats[m].facingRight = target > cats[m].x
+    }
+
     private func updateIdle(_ i: Int, _ dt: Double) {
+        if let t = separateTarget[i] {
+            if move(i, to: t, speed: Self.walkSpeed, dt: dt) {
+                separateTarget[i] = nil
+                setAction(i, .sit)
+                moodRemaining[i] = rng.range(2, 4)
+            }
+            return
+        }
         moodRemaining[i] -= dt
         if moodRemaining[i] <= 0 { pickMood(i) }
         guard cats[i].action == .walk else { return }
@@ -195,7 +236,7 @@ public final class CatWorld {
         mode = .chase(chaser: chaser, remaining: duration, second: second)
         isChasing = true
         lastChaseReason = reason
-        for i in 0..<2 { setAction(i, .run); walkTarget[i] = nil }
+        for i in 0..<2 { setAction(i, .run); walkTarget[i] = nil; separateTarget[i] = nil }
     }
 
     private func updateChase(chaser: Int, remaining: Double, second: Bool, dt: Double) {
@@ -207,7 +248,8 @@ public final class CatWorld {
         cats[f].x = min(max(cats[f].x, 0), maxX(f))
         cats[f].facingRight = fleeDir > 0
         // chaser follows
-        move(chaser, to: cats[f].x, speed: Self.runSpeed, dt: dt)
+        // keep a stand-off on the trailing side instead of snapping onto the fleer
+        move(chaser, to: cats[f].x - fleeDir * catWidths[chaser] * 0.5, speed: Self.runSpeed, dt: dt)
         for i in 0..<2 { setAction(i, .run) }
 
         let left = remaining - dt
@@ -233,7 +275,7 @@ public final class CatWorld {
         guard width >= total else { nextTogetherAt = time + rng.range(120, 240); return }
         let m = rng.range(0, width - total)
         mode = .together(.approach([m, m + catWidths[0] + Self.sleepGap]))
-        for i in 0..<2 { walkTarget[i] = nil }
+        for i in 0..<2 { walkTarget[i] = nil; separateTarget[i] = nil }
     }
 
     private func endTogether() {
