@@ -5,14 +5,28 @@ import CatsCore
 @MainActor
 final class CatsView: NSView {
     private struct FrameImages { let right: CGImage; let left: CGImage }
+    private struct CloudAsset {
+        let images: [FrameImages]
+        let fps: Double
+        let width: Double
+        let height: Double
+    }
 
-    let world: CatWorld
+    private(set) var world: CatWorld
+    var onInteraction: (() -> Void)?
+
     private let sprites: [CatID: CatSprites]
     private var images: [CatID: [CatAction: [FrameImages]]] = [:]
+    private var cloudAssets: [String: CloudAsset] = [:]
+    private let fallbackCloud: CloudAsset
+    private var activeCloud: CloudAsset
+    private var furColors: (CGColor, CGColor)
+
     private let bubbleAttrs: [NSAttributedString.Key: Any] = [
         .font: NSFont.systemFont(ofSize: 9, weight: .medium),
         .foregroundColor: NSColor.black,
     ]
+    private var bubbleSizeCache: [String: NSSize] = [:]
 
     private struct Sig: Equatable {
         var x: Int, frame: Int, jump: Int, facingRight: Bool, bubble: Bool
@@ -22,25 +36,17 @@ final class CatsView: NSView {
     private var sigs: [Sig?] = [nil, nil]
     private var dirtyRects: [NSRect] = [.null, .null]
     private var fxRect: NSRect = .null
-    private var cloudImages: [FrameImages] = []
-    private let cloudFPS: Double
-    private let cloudHeight: Double
-    private let cloudDrawWidth: Double
+
     private static let dustA = CGColor(srgbRed: 0xD9 / 255, green: 0xD2 / 255, blue: 0xC5 / 255, alpha: 1)
     private static let dustB = CGColor(srgbRed: 0xB8 / 255, green: 0xAE / 255, blue: 0x9E / 255, alpha: 1)
     private static let starY = CGColor(srgbRed: 1, green: 0xD8 / 255, blue: 0x4A / 255, alpha: 1)
     private static let starW = CGColor(srgbRed: 1, green: 1, blue: 1, alpha: 1)
-    private static let furG = CGColor(srgbRed: 0xE5 / 255, green: 0x8A / 255, blue: 0x2E / 255, alpha: 1)
-    private static let furW = CGColor(srgbRed: 0xF6 / 255, green: 0xE7 / 255, blue: 0xD2 / 255, alpha: 1)
-    private lazy var bubbleSize: NSSize = {
-        let sz = ("miau" as NSString).size(withAttributes: bubbleAttrs)
-        return NSSize(width: (sz.width + 8).rounded(), height: (sz.height + 2).rounded())
-    }()
 
-    /// Beige disc used when `effects.fightCloud` is missing from the sprite sheet.
+    /// Beige disc used when an effect sprite is missing from the sprite sheet.
     private static func proceduralCloud() -> SpriteAnimation {
         let w = 48, h = 26
         var px: [UInt32?] = []
+        px.reserveCapacity(w * h)
         for y in 0..<h {
             for x in 0..<w {
                 let dx = (Double(x) + 0.5 - Double(w) / 2) / (Double(w) / 2)
@@ -52,21 +58,51 @@ final class CatsView: NSView {
         return SpriteAnimation(fps: 1, frames: [SpriteFrame(width: w, height: h, pixels: px)])
     }
 
-    init(sprites: [CatID: CatSprites], fightCloud: SpriteAnimation?) {
-        self.sprites = sprites
-        let cloud = fightCloud ?? Self.proceduralCloud()
-        cloudFPS = cloud.fps
-        cloudHeight = Double(cloud.frames[0].height)
-        cloudDrawWidth = Double(cloud.frames[0].width)
+    private static func makeCloudAsset(_ anim: SpriteAnimation) -> CloudAsset? {
+        guard let first = anim.frames.first else { return nil }
+        let imgs = anim.frames.compactMap { f -> FrameImages? in
+            guard let r = makeImage(f, mirrored: false), let l = makeImage(f, mirrored: true) else { return nil }
+            return FrameImages(right: r, left: l)
+        }
+        guard !imgs.isEmpty else { return nil }
+        return CloudAsset(images: imgs, fps: anim.fps, width: Double(first.width), height: Double(first.height))
+    }
+
+    private static func furPairColors(for pair: PetPair) -> (CGColor, CGColor) {
+        let p0 = pair.pets[0].furRGB
+        let p1 = pair.pets[1].furRGB
+        return (
+            CGColor(srgbRed: p0.r, green: p0.g, blue: p0.b, alpha: 1),
+            CGColor(srgbRed: p1.r, green: p1.g, blue: p1.b, alpha: 1)
+        )
+    }
+
+    init(loaded: LoadedSprites, initialPair: PetPair) {
+        self.sprites = loaded.pets
+        let proc = Self.makeCloudAsset(Self.proceduralCloud())!
+        self.fallbackCloud = proc
+
+        var builtClouds: [String: CloudAsset] = [:]
+        for (name, anim) in loaded.effects {
+            if let asset = Self.makeCloudAsset(anim) { builtClouds[name] = asset }
+        }
+        self.cloudAssets = builtClouds
+
+        let cloud = builtClouds[initialPair.cloudEffectName] ?? builtClouds["fightCloud"] ?? proc
+        self.activeCloud = cloud
+        self.furColors = Self.furPairColors(for: initialPair)
+
         var widths: [CatID: Double] = [:]
-        for (id, s) in sprites { widths[id] = Double(s.width) }
-        world = CatWorld(width: 1085, catWidths: widths, seed: UInt64.random(in: 1...UInt64.max),
-                         cloudWidth: Double(cloud.frames[0].width))
+        for (id, s) in loaded.pets { widths[id] = Double(s.width) }
+        world = CatWorld(width: 1085, pair: initialPair, catWidths: widths,
+                         seed: UInt64.random(in: 1...UInt64.max), cloudWidth: cloud.width)
+
         super.init(frame: NSRect(x: 0, y: 0, width: 1085, height: 30))
         setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         allowedTouchTypes = .direct
-        for (id, s) in sprites {
+
+        for (id, s) in loaded.pets {
             var perAction: [CatAction: [FrameImages]] = [:]
             for (action, anim) in s.animations {
                 perAction[action] = anim.frames.compactMap { f in
@@ -77,16 +113,27 @@ final class CatsView: NSView {
             }
             images[id] = perAction
         }
-        cloudImages = cloud.frames.compactMap { f in
-            guard let r = Self.makeImage(f, mirrored: false), let l = Self.makeImage(f, mirrored: true) else { return nil }
-            return FrameImages(right: r, left: l)
-        }
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override var intrinsicContentSize: NSSize { NSSize(width: 2000, height: 30) }
     override var isOpaque: Bool { false }
+
+    func setPair(_ pair: PetPair) {
+        let cloud = cloudAssets[pair.cloudEffectName] ?? cloudAssets["fightCloud"] ?? fallbackCloud
+        activeCloud = cloud
+        furColors = Self.furPairColors(for: pair)
+        var widths: [CatID: Double] = [:]
+        for (id, s) in sprites { widths[id] = Double(s.width) }
+        let w = bounds.width > 1 ? Double(bounds.width) : world.width
+        world = CatWorld(width: w, pair: pair, catWidths: widths,
+                         seed: UInt64.random(in: 1...UInt64.max), cloudWidth: cloud.width)
+        sigs = [nil, nil]
+        dirtyRects = [.null, .null]
+        fxRect = .null
+        needsDisplay = true
+    }
 
     /// Sprites face right; `mirrored` flips them. Premultiplied RGBA, row 0 = top.
     private static func makeImage(_ f: SpriteFrame, mirrored: Bool) -> CGImage? {
@@ -116,17 +163,34 @@ final class CatsView: NSView {
         return max(0, Int(cat.animationTime * anim.fps)) % anim.frames.count
     }
 
+    private func bubbleSize(for text: String) -> NSSize {
+        if let cached = bubbleSizeCache[text] { return cached }
+        let sz = (text as NSString).size(withAttributes: bubbleAttrs)
+        let padded = NSSize(width: (sz.width + 8).rounded(), height: (sz.height + 2).rounded())
+        bubbleSizeCache[text] = padded
+        return padded
+    }
+
     private func spriteRect(_ cat: CatState) -> NSRect {
         let sp = sprites[cat.id]
         let w = Double(sp?.width ?? 0), h = Double(sp?.height ?? 0)
-        // Keep tall sprites inside the 30 pt strip when jumping.
-        let y = max(0, min(cat.jumpHeight, Double(bounds.height) - h))
+        // Use empty top rows inside the frame so tall sprites (calico, Haczi) jump smoothly without clipping visible pixels.
+        let topPad: Double
+        if let anim = sp?.animations[cat.action], !anim.frames.isEmpty {
+            let idx = frameIndex(cat)
+            topPad = Double(anim.frames[idx].topPadding)
+        } else {
+            topPad = 0
+        }
+        let maxY = max(0, Double(bounds.height) - (h - topPad))
+        let y = max(0, min(cat.jumpHeight, maxY))
         return NSRect(x: cat.x.rounded(), y: y.rounded(), width: w, height: h)
     }
 
     private func bubbleRect(_ cat: CatState) -> NSRect {
         let sw = Double(sprites[cat.id]?.width ?? 0)
-        let bw = bubbleSize.width, bh = bubbleSize.height
+        let sz = bubbleSize(for: cat.id.speechText)
+        let bw = sz.width, bh = sz.height
         var x = cat.facingRight ? cat.x + sw + 1 : cat.x - bw - 1
         if x < 0 || x + bw > bounds.width { x = cat.facingRight ? cat.x - bw - 1 : cat.x + sw + 1 }
         x = min(max(x, 0), max(0, bounds.width - bw))
@@ -141,7 +205,7 @@ final class CatsView: NSView {
         return r.insetBy(dx: -3, dy: -3)
     }
 
-    /// Redraws only the regions of cats whose render signature changed.
+    /// Redraws only the regions of pets whose render signature changed.
     func advance(dt: Double) {
         world.step(dt: dt)
         invalidateChanged(force: false)
@@ -174,13 +238,14 @@ final class CatsView: NSView {
     }
 
     private func cloudRect() -> NSRect {
-        let cy = min(world.fight?.bounce ?? 0, max(0, Double(bounds.height) - cloudHeight))
-        return NSRect(x: ((world.fight?.centerX ?? 0) - cloudDrawWidth / 2).rounded(), y: cy.rounded(),
-                      width: cloudDrawWidth, height: cloudHeight)
+        let cy = min(world.fight?.bounce ?? 0, max(0, Double(bounds.height) - activeCloud.height))
+        return NSRect(x: ((world.fight?.centerX ?? 0) - activeCloud.width / 2).rounded(), y: cy.rounded(),
+                      width: activeCloud.width, height: activeCloud.height)
     }
 
     override func layout() {
         super.layout()
+        guard bounds.width > 1 else { return }
         world.resize(width: Double(bounds.width))
         invalidateChanged(force: true)
     }
@@ -189,24 +254,32 @@ final class CatsView: NSView {
         guard let ctx = NSGraphicsContext.current?.cgContext else { return }
         ctx.interpolationQuality = .none
         ctx.setShouldAntialias(false)
+        // Pass 1: draw all visible pets.
         for cat in world.cats where !cat.isHidden {
             guard let list = images[cat.id]?[cat.action], !list.isEmpty else { continue }
+            guard visualRect(cat).intersects(dirtyRect) else { continue }
             let rect = spriteRect(cat)
-            if rect.insetBy(dx: -3, dy: -3).union(cat.bubbleRemaining > 0 ? bubbleRect(cat) : .zero).intersects(dirtyRect) == false { continue }
-            let img = cat.facingRight ? list[frameIndex(cat) % list.count].right : list[frameIndex(cat) % list.count].left
+            let idx = frameIndex(cat) % list.count
+            let img = cat.facingRight ? list[idx].right : list[idx].left
             ctx.draw(img, in: rect)
-            if cat.bubbleRemaining > 0 { drawBubble(for: cat) }
+        }
+        // Pass 2: draw speech bubbles above all pets so neither pet covers the other's bubble.
+        for cat in world.cats where !cat.isHidden && cat.bubbleRemaining > 0 {
+            let r = bubbleRect(cat)
+            if r.insetBy(dx: -2, dy: -2).intersects(dirtyRect) {
+                drawBubble(for: cat, rect: r)
+            }
         }
         drawEffects(ctx, dirty: dirtyRect)
     }
 
     private func drawEffects(_ ctx: CGContext, dirty: NSRect) {
-        if let f = world.fight, !cloudImages.isEmpty {
+        if let f = world.fight, !activeCloud.images.isEmpty {
             let r = cloudRect()
             if r.intersects(dirty) {
-                let i = Int(max(0, f.elapsed) * cloudFPS) % cloudImages.count
+                let i = Int(max(0, f.elapsed) * activeCloud.fps) % activeCloud.images.count
                 let mirror = Int(f.elapsed / 0.25) % 2 == 1
-                ctx.draw(mirror ? cloudImages[i].left : cloudImages[i].right, in: r)
+                ctx.draw(mirror ? activeCloud.images[i].left : activeCloud.images[i].right, in: r)
             }
         }
         for p in world.particles {
@@ -214,7 +287,7 @@ final class CatsView: NSView {
             if x < dirty.minX - 3 || x > dirty.maxX + 3 || y < dirty.minY - 3 || y > dirty.maxY + 3 { continue }
             switch p.kind {
             case .dust:
-                ctx.setFillColor((Int(p.x) & 1) == 0 ? Self.dustA : Self.dustB)
+                ctx.setFillColor(p.variant == 0 ? Self.dustA : Self.dustB)
                 let sz: CGFloat = p.life > p.maxLife * 0.5 ? 2 : 1
                 ctx.fill(CGRect(x: x, y: y, width: sz, height: sz))
             case .star:
@@ -223,15 +296,18 @@ final class CatsView: NSView {
                 ctx.fill(CGRect(x: x, y: y - 1, width: 1, height: 3))
                 ctx.setFillColor(Self.starW)
                 ctx.fill(CGRect(x: x, y: y, width: 1, height: 1))
-            case .furGinger, .furWhite:
-                ctx.setFillColor(p.kind == .furGinger ? Self.furG : Self.furW)
+            case .furGinger:
+                ctx.setFillColor(furColors.0)
+                ctx.fill(CGRect(x: x, y: y, width: 1, height: 1))
+            case .furWhite:
+                ctx.setFillColor(furColors.1)
                 ctx.fill(CGRect(x: x, y: y, width: 1, height: 1))
             }
         }
     }
 
-    private func drawBubble(for cat: CatState) {
-        let r = bubbleRect(cat)
+    private func drawBubble(for cat: CatState, rect r: NSRect) {
+        let text = cat.id.speechText
         NSGraphicsContext.current?.cgContext.setShouldAntialias(true)
         let path = NSBezierPath(roundedRect: r, xRadius: 4, yRadius: 4)
         NSColor.white.setFill()
@@ -239,13 +315,17 @@ final class CatsView: NSView {
         NSColor.black.setStroke()
         path.lineWidth = 0.5
         path.stroke()
-        ("miau" as NSString).draw(at: NSPoint(x: r.minX + 4, y: r.minY + 1), withAttributes: bubbleAttrs)
+        (text as NSString).draw(at: NSPoint(x: r.minX + 4, y: r.minY + 1), withAttributes: bubbleAttrs)
         NSGraphicsContext.current?.cgContext.setShouldAntialias(false)
     }
 
     override func touchesBegan(with event: NSEvent) {
-        guard let t = event.touches(matching: .began, in: self).first else { return }
-        world.tap(atX: Double(t.location(in: self).x))
+        let touches = event.touches(matching: .began, in: self)
+        guard !touches.isEmpty else { return }
+        for t in touches {
+            world.tap(atX: Double(t.location(in: self).x))
+        }
+        onInteraction?()
         invalidateChanged(force: false)
     }
 }

@@ -9,6 +9,8 @@ public struct CatState: Sendable {
     public var jumpHeight: Double
     public var bubbleRemaining: Double
     public var isHidden: Bool = false
+
+    public var isMoving: Bool { action == .walk || action == .run }
 }
 
 public struct FightState: Sendable {
@@ -27,12 +29,13 @@ public struct Particle: Sendable {
     public var vy: Double
     public var life: Double
     public let maxLife: Double
+    public let variant: UInt8      // stable per-particle shade (0 or 1)
 }
 
 public final class CatWorld {
     private enum Phase {
-        case approach([Double])            // per-cat meeting targets
-        case sleeping([Double])            // per-cat remaining sleep time
+        case approach([Double])            // per-pet meeting targets
+        case sleeping([Double])            // per-pet remaining sleep time
         case wander(waker: Int, target: Double)
         case returning(waker: Int)
     }
@@ -41,13 +44,14 @@ public final class CatWorld {
         case chase(chaser: Int, remaining: Double, second: Bool)
         case together(Phase)
         case fight(baseX: Double)
-        case burst(remaining: Double, dirs: [Double])   // cats run apart after a fight
+        case burst(remaining: Double, dirs: [Double])   // pets run apart after a fight
     }
 
     private static let walkSpeed = 25.0, runSpeed = 110.0, fleeSpeed = 100.0
     private static let jumpDuration = 0.5, jumpPeak = 8.0, bubbleDuration = 1.5
-    private static let sleepGap = 2.0
+    private static let sleepGap = 2.0, tapSlop = 6.0, chaseGap = 4.0
 
+    public let pair: PetPair
     public private(set) var width: Double
     public private(set) var cats: [CatState]
     public private(set) var isChasing = false
@@ -73,18 +77,20 @@ public final class CatWorld {
     private var dustAcc = 0.0, starAcc = 0.0, furAcc = 0.0
     private static let gravity = -80.0, maxParticles = 60, fightRunSpeed = 110.0
 
-    public init(width: Double, catWidths: [CatID: Double], seed: UInt64, cloudWidth: Double = 48) {
-        self.width = width
+    public init(width: Double, pair: PetPair = .cats, catWidths: [CatID: Double], seed: UInt64, cloudWidth: Double = 48) {
+        self.pair = pair
+        self.width = max(0, width)
         self.cloudWidth = cloudWidth
         self.rng = SeededRandom(seed: seed)
-        self.catWidths = CatID.allCases.map { catWidths[$0] ?? 40 }
+        let ids = pair.pets
+        self.catWidths = ids.map { catWidths[$0] ?? 40 }
         let w = self.catWidths
-        let starts = [width * 0.25, width * 0.6]
-        cats = CatID.allCases.enumerated().map { i, id in
+        let starts = [self.width * 0.25, self.width * 0.6]
+        cats = ids.enumerated().map { i, id in
             CatState(id: id, x: starts[i], facingRight: i == 0, action: .sit,
                      animationTime: 0, jumpHeight: 0, bubbleRemaining: 0, isHidden: false)
         }
-        for i in 0..<2 { cats[i].x = min(max(cats[i].x, 0), max(0, width - w[i])) }
+        for i in 0..<2 { cats[i].x = min(max(cats[i].x, 0), max(0, self.width - w[i])) }
         moodRemaining = [rng.range(1, 4), rng.range(1, 4)]
         nextChaseAt = rng.range(20, 60)
         nextTogetherAt = rng.range(120, 240)
@@ -95,7 +101,7 @@ public final class CatWorld {
     // MARK: public API
 
     public func resize(width newWidth: Double) {
-        let nw = max(0, newWidth)
+        let nw = max(0, newWidth.isNaN ? 0 : newWidth)
         if abs(nw - width) < 0.5 { return }          // layout passes call this often
         width = nw
         var moved = false
@@ -106,27 +112,68 @@ public final class CatWorld {
             if let t = walkTarget[i] { walkTarget[i] = min(max(t, 0), maxX(i)) }
             if let t = separateTarget[i] { separateTarget[i] = min(max(t, 0), maxX(i)) }
         }
-        if case .fight(let b) = mode { mode = .fight(baseX: clampCloud(b)) }
+        if case .fight(let b) = mode {
+            let clamped = clampCloud(b)
+            mode = .fight(baseX: clamped)
+            if var f = fight {
+                f.centerX = clamped + 6 * sin(f.elapsed * 3)
+                if width <= cloudWidth { f.centerX = width / 2 }
+                else { f.centerX = min(max(f.centerX, cloudWidth / 2), width - cloudWidth / 2) }
+                fight = f
+            }
+        }
         if case .together(let phase) = mode {
-            // abort only if the meeting no longer fits
             var fits = !moved
-            if case .approach(let t) = phase { fits = fits && t[0] <= maxX(0) && t[1] <= maxX(1) }
+            switch phase {
+            case .approach(let t):
+                fits = fits && t[0] <= maxX(0) && t[1] <= maxX(1)
+            case .wander(let waker, let target):
+                mode = .together(.wander(waker: waker, target: min(max(target, 0), maxX(waker))))
+            case .sleeping, .returning:
+                break
+            }
             if !fits { endTogether() }
         }
     }
 
     @discardableResult
     public func tap(atX x: Double) -> CatID? {
+        guard !x.isNaN else { return nil }
         if let f = fight {
-            if abs(x - f.centerX) <= cloudWidth / 2 { endFight() }
+            if abs(x - f.centerX) <= cloudWidth / 2 + Self.tapSlop { endFight() }
             return nil
         }
-        for i in (0..<2).reversed() where x >= cats[i].x && x <= cats[i].x + catWidths[i] {
-            jumpTimer[i] = Self.jumpDuration
-            cats[i].bubbleRemaining = Self.bubbleDuration
-            return cats[i].id
+        // Exact hit first (topmost pet wins: index 1 drawn over index 0).
+        var hitIndex: Int? = nil
+        for i in (0..<2).reversed() where !cats[i].isHidden {
+            if x >= cats[i].x && x <= cats[i].x + catWidths[i] {
+                hitIndex = i
+                break
+            }
         }
-        return nil
+        // Fallback with forgiving touch slop for narrow Touch Bar targets.
+        if hitIndex == nil {
+            var bestDist = Self.tapSlop
+            for i in (0..<2).reversed() where !cats[i].isHidden {
+                let lo = cats[i].x
+                let hi = cats[i].x + catWidths[i]
+                let dist = x < lo ? lo - x : (x > hi ? x - hi : 0)
+                if dist <= bestDist {
+                    bestDist = dist
+                    hitIndex = i
+                }
+            }
+        }
+        guard let i = hitIndex else { return nil }
+        // Avoid snapping a mid-air pet back down to y = 0 on double-tap.
+        if jumpTimer[i] <= 0 { jumpTimer[i] = Self.jumpDuration }
+        cats[i].bubbleRemaining = Self.bubbleDuration
+        // Wake a solo sleeping pet gently so it doesn't levitate curled up.
+        if case .idle = mode, cats[i].action == .sleep {
+            setAction(i, .sit)
+            moodRemaining[i] = rng.range(3, 6)
+        }
+        return cats[i].id
     }
 
     public func step(dt rawDt: Double) {
@@ -170,17 +217,18 @@ public final class CatWorld {
 
     // MARK: fight
 
-    private func isMoving(_ c: CatState) -> Bool { c.action == .walk || c.action == .run }
-
     private func clampCloud(_ b: Double) -> Double {
         let half = cloudWidth / 2 + 6
-        return min(max(b, half), max(half, width - half))
+        if width <= half * 2 { return width / 2 }
+        return min(max(b, half), width - half)
     }
 
     private func checkFightStart() {
+        // Don't brawl while gently unstacking after a resize or while sleeping together.
         guard fight == nil, !isSleepingTogether, time >= fightCooldownUntil,
+              separateTarget[0] == nil, separateTarget[1] == nil,
               !cats[0].isHidden, !cats[1].isHidden,
-              isMoving(cats[0]) || isMoving(cats[1]) else { return }
+              cats[0].isMoving || cats[1].isMoving else { return }
         let ov = min(cats[0].x + catWidths[0], cats[1].x + catWidths[1]) - max(cats[0].x, cats[1].x)
         guard ov >= 4 else { return }
         let mid = ((cats[0].x + catWidths[0] / 2) + (cats[1].x + catWidths[1] / 2)) / 2
@@ -197,7 +245,12 @@ public final class CatWorld {
     private func updateFight(baseX: Double, _ dt: Double) {
         guard var f = fight else { mode = .idle; return }
         f.elapsed += dt
-        f.centerX = baseX + 6 * sin(f.elapsed * 3)
+        let rawCenter = baseX + 6 * sin(f.elapsed * 3)
+        if width <= cloudWidth {
+            f.centerX = width / 2
+        } else {
+            f.centerX = min(max(rawCenter, cloudWidth / 2), width - cloudWidth / 2)
+        }
         f.bounce = abs(sin(f.elapsed * 12)) * 3
         fight = f
         if f.elapsed >= f.duration { endFight(); return }
@@ -221,7 +274,8 @@ public final class CatWorld {
 
     private func addParticle(_ kind: Particle.Kind, x: Double, y: Double, vx: Double, vy: Double, life: Double) {
         guard particles.count < Self.maxParticles else { return }
-        particles.append(Particle(kind: kind, x: x, y: y, vx: vx, vy: vy, life: life, maxLife: life))
+        let variant: UInt8 = rng.chance(0.5) ? 0 : 1
+        particles.append(Particle(kind: kind, x: x, y: y, vx: vx, vy: vy, life: life, maxLife: life, variant: variant))
     }
 
     private func updateParticles(_ dt: Double) {
@@ -237,7 +291,7 @@ public final class CatWorld {
         }
     }
 
-    /// Ends the fight: pop burst, cats reappear on either side of the cloud and run apart.
+    /// Ends the fight: pop burst, pets reappear on either side of the cloud and run apart.
     private func endFight() {
         guard let f = fight else { return }
         fight = nil
@@ -266,7 +320,17 @@ public final class CatWorld {
     }
 
     private func updateBurst(remaining: Double, dirs: [Double], _ dt: Double) {
-        for i in 0..<2 { cats[i].x += dirs[i] * Self.fightRunSpeed * dt; setAction(i, .run) }
+        for i in 0..<2 {
+            let nx = cats[i].x + dirs[i] * Self.fightRunSpeed * dt
+            let clamped = min(max(nx, 0), maxX(i))
+            if abs(clamped - cats[i].x) < 1e-6 {
+                // Already against the wall: stop running in place.
+                setAction(i, .sit)
+            } else {
+                cats[i].x = clamped
+                setAction(i, .run)
+            }
+        }
         let left = remaining - dt
         if left > 0 { mode = .burst(remaining: left, dirs: dirs); return }
         mode = .idle
@@ -280,7 +344,7 @@ public final class CatWorld {
         if cats[i].action != a { cats[i].action = a; cats[i].animationTime = 0 }
     }
 
-    /// Moves cat i toward x at speed; returns true when arrived.
+    /// Moves pet i toward x at speed; returns true when arrived.
     @discardableResult
     private func move(_ i: Int, to target: Double, speed: Double, dt: Double) -> Bool {
         let t = min(max(target, 0), maxX(i))
@@ -335,12 +399,10 @@ public final class CatWorld {
         if choice == .walk { pickWalkTarget(i) }
     }
 
-    private func isMoving(_ i: Int) -> Bool { cats[i].action == .walk || cats[i].action == .run }
-
-    /// If neither cat is moving and the sprites overlap, the more central cat walks clear.
+    /// If neither pet is moving and the sprites overlap, the more central pet walks clear.
     private func separateIfStacked() {
         guard separateTarget[0] == nil, separateTarget[1] == nil,
-              !isMoving(0), !isMoving(1), catsOverlap() else { return }
+              !cats[0].isMoving, !cats[1].isMoving, catsOverlap() else { return }
         let mid = width / 2
         let m = abs(cats[0].x + catWidths[0] / 2 - mid) <= abs(cats[1].x + catWidths[1] / 2 - mid) ? 0 : 1
         let o = 1 - m
@@ -349,10 +411,12 @@ public final class CatWorld {
         let preferLeft = cats[m].x + catWidths[m] / 2 <= cats[o].x + catWidths[o] / 2
         let ok = { (t: Double) in t >= 0 && t <= self.maxX(m) }
         let target = preferLeft ? (ok(left) ? left : right) : (ok(right) ? right : left)
-        separateTarget[m] = min(max(target, 0), maxX(m))
+        let clamped = min(max(target, 0), maxX(m))
+        if abs(clamped - cats[m].x) < 0.5 { return }
+        separateTarget[m] = clamped
         walkTarget[m] = nil
         setAction(m, .walk)
-        cats[m].facingRight = target > cats[m].x
+        cats[m].facingRight = clamped > cats[m].x
     }
 
     private func updateIdle(_ i: Int, _ dt: Double) {
@@ -387,15 +451,17 @@ public final class CatWorld {
 
     private func updateChase(chaser: Int, remaining: Double, second: Bool, dt: Double) {
         let f = 1 - chaser
-        // fleeing cat runs away, turning around at an edge
+        // Fleeing pet runs away, turning around at an edge.
         if fleeDir > 0 && cats[f].x >= maxX(f) { fleeDir = -1 }
         else if fleeDir < 0 && cats[f].x <= 0 { fleeDir = 1 }
         cats[f].x += fleeDir * Self.fleeSpeed * dt
         cats[f].x = min(max(cats[f].x, 0), maxX(f))
         cats[f].facingRight = fleeDir > 0
-        // chaser follows
-        // keep a stand-off on the trailing side instead of snapping onto the fleer
-        move(chaser, to: cats[f].x - fleeDir * catWidths[chaser] * 0.5, speed: Self.runSpeed, dt: dt)
+        // Symmetric trailing target behind the fleeing pet (no unintended overlap from behind).
+        let trailTarget = fleeDir > 0
+            ? cats[f].x - catWidths[chaser] - Self.chaseGap
+            : cats[f].x + catWidths[f] + Self.chaseGap
+        move(chaser, to: trailTarget, speed: Self.runSpeed, dt: dt)
         for i in 0..<2 { setAction(i, .run) }
 
         let left = remaining - dt
@@ -419,8 +485,11 @@ public final class CatWorld {
     private func startTogether() {
         let total = catWidths[0] + catWidths[1] + Self.sleepGap
         guard width >= total else { nextTogetherAt = time + rng.range(120, 240); return }
-        let m = rng.range(0, width - total)
-        // keep the current left/right order so approaching cats never cross each other
+        // Keep a comfortable margin from edges when space allows so the waking pet has room to wander.
+        let slack = width - total
+        let edgeMargin = min(50.0, slack * 0.25)
+        let m = rng.range(edgeMargin, max(edgeMargin, slack - edgeMargin))
+        // Keep the current left/right order so approaching pets never cross each other.
         if cats[0].x <= cats[1].x {
             mode = .together(.approach([m, m + catWidths[0] + Self.sleepGap]))
         } else {

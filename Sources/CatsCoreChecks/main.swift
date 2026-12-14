@@ -1,14 +1,14 @@
 import Foundation
 import CatsCore
 
-// Fixture lookup: derived from #filePath (Sources/CatsCoreChecks/main.swift -> package root),
-// so it works from any current directory. Falls back to ./Tests/fixtures when that file is absent
-// (e.g. relocated build), which is correct for `swift run` from the repo root.
-func fixtureURL(_ name: String) -> URL {
+func repoRoot() -> URL {
     let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-    let u = root.appendingPathComponent("Tests/fixtures/\(name)")
-    if FileManager.default.fileExists(atPath: u.path) { return u }
-    return URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("Tests/fixtures/\(name)")
+    if FileManager.default.fileExists(atPath: root.appendingPathComponent("Package.swift").path) { return root }
+    return URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+}
+
+func fixtureURL(_ name: String) -> URL {
+    repoRoot().appendingPathComponent("Tests/fixtures/\(name)")
 }
 
 var failures = 0
@@ -16,9 +16,9 @@ func check(_ name: String, _ cond: Bool) {
     if cond { print("PASS \(name)") } else { print("FAIL \(name)"); failures += 1 }
 }
 
-let widths: [CatID: Double] = [.ginger: 40, .calico: 46]
-func makeWorld(width: Double = 1000, seed: UInt64 = 42) -> CatWorld {
-    CatWorld(width: width, catWidths: widths, seed: seed)
+let widths: [CatID: Double] = [.ginger: 40, .calico: 46, .haczi: 48, .koralinka: 38]
+func makeWorld(width: Double = 1000, pair: PetPair = .cats, seed: UInt64 = 42) -> CatWorld {
+    CatWorld(width: width, pair: pair, catWidths: widths, seed: seed)
 }
 let dt = 1.0 / 30
 
@@ -39,6 +39,28 @@ func checkLoadFixture() {
     } catch { print("error: \(error)"); check("checkLoadFixture", false) }
 }
 
+func checkLoadRealSprites() {
+    do {
+        let url = repoRoot().appendingPathComponent("Sprites/cats.json")
+        let loaded = try SpriteSheet.loadAll(from: url, requiredPets: PetID.allCases)
+        var ok = loaded.pets.count == 4
+        ok = ok && loaded.availablePairs() == [.cats, .hacziKoralinka]
+        ok = ok && loaded.effects["fightCloud"] != nil && loaded.effects["fightCloudHaczi"] != nil
+        ok = ok && PetID.haczi.speechText == "hau" && PetID.koralinka.speechText == "miau"
+        ok = ok && PetID.ginger.speechText == "miau" && PetID.calico.speechText == "miau"
+        for (_, sp) in loaded.pets {
+            ok = ok && sp.width > 0 && sp.height > 0 && sp.height <= 28
+            for action in CatAction.allCases {
+                guard let anim = sp.animations[action], !anim.frames.isEmpty else { ok = false; continue }
+                for f in anim.frames {
+                    ok = ok && f.topPadding >= 0 && f.topPadding < f.height
+                }
+            }
+        }
+        check("checkLoadRealSprites", ok)
+    } catch { print("error: \(error)"); check("checkLoadRealSprites", false) }
+}
+
 func checkLoadRejectsRagged() {
     let json = """
     {"cats":{"ginger":{"palette":{"a":"#E58A2E"},"animations":{
@@ -54,6 +76,21 @@ func checkLoadRejectsRagged() {
     check("checkLoadRejectsRagged", threw)
 }
 
+func checkLoadRejectsDotPaletteKey() {
+    let json = """
+    {"cats":{"ginger":{"palette":{".":"#E58A2E","a":"#E58A2E"},"animations":{
+    "sit":{"fps":2,"frames":[["aa","aa"]]},"walk":{"fps":2,"frames":[["aa","aa"]]},
+    "run":{"fps":2,"frames":[["aa","aa"]]},"groom":{"fps":2,"frames":[["aa","aa"]]},
+    "sleep":{"fps":2,"frames":[["aa","aa"]]}}}}}
+    """
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("dotkey-\(UUID().uuidString).json")
+    try? json.write(to: url, atomically: true, encoding: .utf8)
+    defer { try? FileManager.default.removeItem(at: url) }
+    var threw = false
+    do { _ = try SpriteSheet.load(from: url) } catch { threw = true }
+    check("checkLoadRejectsDotPaletteKey", threw)
+}
+
 func checkCatsStayInBounds() {
     let w = makeWorld()
     var ok = true
@@ -65,6 +102,26 @@ func checkCatsStayInBounds() {
         }
     }
     check("checkCatsStayInBounds", ok)
+}
+
+func checkHacziKoralinkaPairSimulation() {
+    let w = makeWorld(width: 1085, pair: .hacziKoralinka, seed: 7)
+    var ok = w.cats.map(\.id) == [.haczi, .koralinka]
+    var sawChase = false, sawFight = false
+    let tapHaczi = w.tap(atX: w.cats[0].x + 10)
+    ok = ok && tapHaczi == .haczi && tapHaczi?.speechText == "hau"
+    let tapKoralinka = w.tap(atX: w.cats[1].x + 10)
+    ok = ok && tapKoralinka == .koralinka && tapKoralinka?.speechText == "miau"
+    for _ in 0..<(10 * 60 * 30) {
+        w.step(dt: dt)
+        if w.isChasing { sawChase = true }
+        if w.isFighting { sawFight = true }
+        for c in w.cats {
+            let maxX = w.width - widths[c.id]!
+            if c.x < 0 || c.x > maxX || c.jumpHeight < 0 { ok = false }
+        }
+    }
+    check("checkHacziKoralinkaPairSimulation", ok && sawChase && sawFight)
 }
 
 func checkChaseHappens() {
@@ -120,9 +177,17 @@ func checkTap() {
     var peak = 0.0
     for _ in 0..<20 { w.step(dt: 0.01); peak = max(peak, w.cats[0].jumpHeight) }   // 0.2 s
     ok = ok && w.cats[0].jumpHeight > 0 && w.cats[0].bubbleRemaining > 0
-    for _ in 0..<40 { w.step(dt: 0.01); peak = max(peak, w.cats[0].jumpHeight) }   // 0.6 s total
+    // Double-tap mid-jump must not snap height back to 0.
+    let heightBeforeDoubleTap = w.cats[0].jumpHeight
+    _ = w.tap(atX: w.cats[0].x + 20)
+    w.step(dt: 0.01)
+    ok = ok && w.cats[0].jumpHeight > heightBeforeDoubleTap * 0.5
+    for _ in 0..<40 { w.step(dt: 0.01); peak = max(peak, w.cats[0].jumpHeight) }   // past 0.6 s total
     ok = ok && w.cats[0].jumpHeight == 0 && abs(peak - 8) <= 0.5
-    // far from any cat
+    // Tap within forgiving slop (4 pt outside sprite edge) hits the pet.
+    let slopHit = w.tap(atX: w.cats[0].x - 4)
+    ok = ok && slopHit == .ginger
+    // Far from any pet misses.
     let w2 = makeWorld()
     let miss = w2.tap(atX: w2.cats.map { $0.x }.max()! + 200)
     ok = ok && miss == nil
@@ -131,7 +196,6 @@ func checkTap() {
 
 func checkResizeClampsCats() {
     let w = makeWorld()
-    // run until cats have wandered, then force far right via a wide world
     for _ in 0..<(30 * 30) { w.step(dt: dt) }
     w.resize(width: 300)
     var ok = w.width == 300
@@ -141,6 +205,34 @@ func checkResizeClampsCats() {
         for c in w.cats { ok = ok && c.x >= 0 && c.x <= 300 - widths[c.id]! }
     }
     check("checkResizeClampsCats", ok)
+}
+
+func checkResizeAndNanEdgeCases() {
+    let w = makeWorld(seed: 1)
+    var ok = true
+    w.step(dt: .nan)
+    w.step(dt: -5)
+    for c in w.cats where c.x.isNaN || c.jumpHeight.isNaN { ok = false }
+    // Find a fight and shrink width mid-fight: cloud centerX must clamp immediately.
+    var n = 0
+    while !w.isFighting && n < 30 * 60 * 30 { w.step(dt: dt); n += 1 }
+    if w.isFighting {
+        w.resize(width: 200)
+        if let f = w.fight {
+            ok = ok && f.centerX >= w.cloudWidth / 2 - 1e-6 && f.centerX <= 200 - w.cloudWidth / 2 + 1e-6
+        }
+        w.resize(width: 30)
+        if let f = w.fight {
+            ok = ok && !f.centerX.isNaN && f.centerX >= 0 && f.centerX <= 30
+        }
+    } else {
+        ok = false
+    }
+    // Resize to 0 must not produce NaN or crash.
+    w.resize(width: 0)
+    w.step(dt: dt)
+    for c in w.cats where c.x.isNaN || c.x != 0 { ok = false }
+    check("checkResizeAndNanEdgeCases", ok)
 }
 
 func checkLargeDtIsClamped() {
@@ -172,6 +264,21 @@ func checkNoIdleOverlap() {
         }
     }
     check("checkNoIdleOverlap", ok)
+}
+
+func checkSeparateWithoutInstantFight() {
+    // Stack two idle cats by shrinking to 0 and expanding back; they should walk apart without immediately brawling.
+    let w = makeWorld(width: 500, seed: 42)
+    w.resize(width: 0)
+    w.resize(width: 500)
+    var fought = false
+    for _ in 0..<60 { // 2 seconds
+        w.step(dt: dt)
+        if w.isFighting { fought = true }
+    }
+    let g = w.cats[0], c = w.cats[1]
+    let separated = !(g.x < c.x + widths[.calico]! && c.x < g.x + widths[.ginger]!)
+    check("checkSeparateWithoutInstantFight", !fought && separated)
 }
 
 func checkResizeSameWidthKeepsMode() {
@@ -216,9 +323,7 @@ func checkPokeSwapAndSleepDuration() {
     check("checkSleepTogetherDuration", durOK && gapOK && episodes > 0)
 }
 
-// MARK: Task 4B: fight cloud
-
-struct FightObs { var start: Double; var end: Double? }
+// MARK: fight cloud checks
 
 func overlapOf(_ a: CatState, _ b: CatState) -> Double {
     min(a.x + widths[a.id]!, b.x + widths[b.id]!) - max(a.x, b.x)
@@ -233,7 +338,6 @@ func checkLoadEffects() {
                 && a.frames[0].pixels.count == 18 && a.frames[0].pixels[0] == 0xD9D2C5FF
         }
     } catch { print("error: \(error)") }
-    // sheet without effects must throw from loadEffects but load() still works
     let json = """
     {"cats":{}}
     """
@@ -262,12 +366,33 @@ func checkFightStartsOnContact() {
     check("checkFightStartsOnContact", ok && fights >= 1)
 }
 
+func checkFightCooldown() {
+    var ok = true, checkedGaps = 0
+    for seed in 1...10 as ClosedRange<UInt64> {
+        let w = makeWorld(seed: seed)
+        var t = 0.0, was = false, lastEnd: Double? = nil
+        for _ in 0..<(20 * 60 * 30) {
+            w.step(dt: dt); t += dt
+            if w.isFighting && !was {
+                if let e = lastEnd {
+                    checkedGaps += 1
+                    if t - e < 5.0 - dt { ok = false }
+                }
+            } else if !w.isFighting && was {
+                lastEnd = t
+            }
+            was = w.isFighting
+        }
+    }
+    check("checkFightCooldown", ok && checkedGaps >= 1)
+}
+
 func checkFightLifecycle() {
     var fights = 0, ok = true
     for seed in 1...10 as ClosedRange<UInt64> {
         let w = makeWorld(seed: seed)
         var was = false, dur = 0.0
-        var after: Int? = nil          // steps since end
+        var after: Int? = nil
         var gapAtEnd = 0.0
         for _ in 0..<(30 * 60 * 30) {
             w.step(dt: dt)
@@ -287,11 +412,11 @@ func checkFightLifecycle() {
                 gapAtEnd = max(c.x - (g.x + widths[.ginger]!), g.x - (c.x + widths[.calico]!))
             } else if let n = after {
                 after = n + 1
-                if n + 1 == 9 {   // 0.3 s later they are further apart
+                if n + 1 == 9 {
                     let gap = max(c.x - (g.x + widths[.ginger]!), g.x - (c.x + widths[.calico]!))
                     if gap <= gapAtEnd { ok = false }
                 }
-                if n + 1 >= 36 {  // 1.2 s later no sprite overlap
+                if n + 1 >= 36 {
                     if overlapOf(g, c) > 0 { ok = false }
                     after = nil
                 }
@@ -310,8 +435,7 @@ func checkNoPassThrough() {
         for _ in 0..<(30 * 60 * 30) {
             w.step(dt: dt)
             let g = w.cats[0], c = w.cats[1]
-            let moving = { (a: CatAction) in a == .walk || a == .run }
-            if !w.isFighting && moving(g.action) && moving(c.action) && overlapOf(g, c) >= 4 {
+            if !w.isFighting && g.isMoving && c.isMoving && overlapOf(g, c) >= 4 {
                 run += 1
                 if run > 1 { ok = false }
             } else { run = 0 }
@@ -341,7 +465,6 @@ func checkTapCloudEndsFight() {
         var n = 0
         while !w.isFighting && n < 30 * 60 * 30 { w.step(dt: dt); n += 1 }
         guard let f = w.fight else { continue }
-        // outside the cloud: fight continues
         let farX = f.centerX < w.width / 2 ? f.centerX + 300 : f.centerX - 300
         let miss = w.tap(atX: farX)
         var good = miss == nil && w.isFighting
@@ -357,19 +480,25 @@ func checkTapCloudEndsFight() {
 }
 
 checkLoadFixture()
+checkLoadRealSprites()
 checkLoadRejectsRagged()
+checkLoadRejectsDotPaletteKey()
 checkCatsStayInBounds()
+checkHacziKoralinkaPairSimulation()
 checkChaseHappens()
 checkChaseGap()
 checkSleepTogether()
 checkTap()
 checkResizeClampsCats()
+checkResizeAndNanEdgeCases()
 checkLargeDtIsClamped()
 checkNoIdleOverlap()
+checkSeparateWithoutInstantFight()
 checkResizeSameWidthKeepsMode()
 checkPokeSwapAndSleepDuration()
 checkLoadEffects()
 checkFightStartsOnContact()
+checkFightCooldown()
 checkFightLifecycle()
 checkNoPassThrough()
 checkParticlesBounded()

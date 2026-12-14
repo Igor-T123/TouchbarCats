@@ -7,8 +7,9 @@ import os
 enum TouchBarBridge {
     private static let dfrPath = "/System/Library/PrivateFrameworks/DFRFoundation.framework/DFRFoundation"
 
-    private typealias SetPresenceFn = @convention(c) (NSString, Bool) -> Void
-    private typealias ShowsCloseBoxFn = @convention(c) (Bool) -> Void
+    private typealias SetPresenceFn = @convention(c) (NSString, ObjCBool) -> Void
+    private typealias ShowsCloseBoxFn = @convention(c) (ObjCBool) -> Void
+    private typealias VoidObjMsgFn = @convention(c) (AnyObject, Selector, AnyObject) -> Void
     private typealias PresentPlacementFn = @convention(c) (AnyObject, Selector, NSTouchBar, Int64, NSString) -> Void
     private typealias PresentFn = @convention(c) (AnyObject, Selector, NSTouchBar, NSString) -> Void
 
@@ -21,14 +22,20 @@ enum TouchBarBridge {
 
     private static let logger = Logger(subsystem: "local.touchbarcats.app", category: "bridge")
 
-    /// NSLog redacts dynamic strings as <private> in the unified log, so also log through os.Logger (public).
     static func log(_ s: String) {
-        NSLog("TouchbarCats: %@", s)
         logger.notice("TouchbarCats: \(s, privacy: .public)")
     }
 
     private static func classResponds(_ cls: AnyClass, _ sel: Selector) -> Bool {
         (cls as AnyObject).responds(to: sel)
+    }
+
+    private static func invokeVoidClassMethod(_ cls: AnyClass, _ sel: Selector, arg: AnyObject) -> Bool {
+        guard classResponds(cls, sel), let meta: AnyClass = object_getClass(cls) else { return false }
+        let imp = class_getMethodImplementation(meta, sel)
+        let fn = unsafeBitCast(imp, to: VoidObjMsgFn.self)
+        fn(cls, sel, arg)
+        return true
     }
 
     private static let handle: UnsafeMutableRawPointer? = {
@@ -55,8 +62,10 @@ enum TouchBarBridge {
             return false
         }
         guard handle != nil else { return false }
-        let hasPresent = classResponds(NSTouchBar.self, selPresentPlacement) || classResponds(NSTouchBar.self, selPresent)
-        log("NSTouchBar responds presentSystemModalTouchBar:placement:...: \(classResponds(NSTouchBar.self, selPresentPlacement)); fallback variant: \(classResponds(NSTouchBar.self, selPresent))")
+        let hasPlacement = classResponds(NSTouchBar.self, selPresentPlacement)
+        let hasFallback = classResponds(NSTouchBar.self, selPresent)
+        let hasPresent = hasPlacement || hasFallback
+        log("NSTouchBar responds presentSystemModalTouchBar:placement:...: \(hasPlacement); fallback variant: \(hasFallback)")
         let hasTray = classResponds(NSTouchBarItem.self, selAddTray)
         log("NSTouchBarItem responds addSystemTrayItem: \(hasTray)")
         let ok = hasPresent && hasTray
@@ -68,7 +77,7 @@ enum TouchBarBridge {
 
     static func setShowsCloseBox(_ show: Bool) {
         guard isAvailable, let fn = showsCloseBoxFn else { return }
-        fn(show)
+        fn(ObjCBool(show))
         log("DFRSystemModalShowsCloseBoxWhenFrontMost(\(show)) called")
     }
 
@@ -77,22 +86,20 @@ enum TouchBarBridge {
             log("setControlStripPresence skipped (unavailable)")
             return
         }
-        fn(id.rawValue as NSString, present)
+        fn(id.rawValue as NSString, ObjCBool(present))
         log("DFRElementSetControlStripPresenceForIdentifier(\(id.rawValue), \(present)) called")
     }
 
     static func addSystemTrayItem(_ item: NSTouchBarItem) {
-        guard isAvailable, classResponds(NSTouchBarItem.self, selAddTray) else { return }
-        _ = (NSTouchBarItem.self as AnyObject).perform(selAddTray, with: item)
+        guard isAvailable, invokeVoidClassMethod(NSTouchBarItem.self, selAddTray, arg: item) else { return }
         log("addSystemTrayItem: called for \(item.identifier.rawValue)")
     }
 
     static func removeSystemTrayItem(_ item: NSTouchBarItem) {
-        guard isAvailable, classResponds(NSTouchBarItem.self, selRemoveTray) else {
+        guard isAvailable, invokeVoidClassMethod(NSTouchBarItem.self, selRemoveTray, arg: item) else {
             log("removeSystemTrayItem skipped (selector missing or unavailable)")
             return
         }
-        _ = (NSTouchBarItem.self as AnyObject).perform(selRemoveTray, with: item)
         log("removeSystemTrayItem: called for \(item.identifier.rawValue)")
     }
 
@@ -115,20 +122,18 @@ enum TouchBarBridge {
     }
 
     static func minimize(_ bar: NSTouchBar) {
-        guard isAvailable, classResponds(NSTouchBar.self, selMinimize) else {
+        guard isAvailable, invokeVoidClassMethod(NSTouchBar.self, selMinimize, arg: bar) else {
             log("minimize skipped (selector missing or unavailable)")
             return
         }
-        _ = (NSTouchBar.self as AnyObject).perform(selMinimize, with: bar)
         log("minimizeSystemModalTouchBar: called")
     }
 
     static func dismiss(_ bar: NSTouchBar) {
-        guard isAvailable, classResponds(NSTouchBar.self, selDismiss) else {
+        guard isAvailable, invokeVoidClassMethod(NSTouchBar.self, selDismiss, arg: bar) else {
             log("dismiss skipped (selector missing or unavailable)")
             return
         }
-        _ = (NSTouchBar.self as AnyObject).perform(selDismiss, with: bar)
         log("dismissSystemModalTouchBar: called")
     }
 }

@@ -1,14 +1,82 @@
 import Foundation
 
-public enum CatID: String, CaseIterable, Sendable { case ginger, calico }
+public enum PetID: String, CaseIterable, Sendable {
+    case ginger
+    case calico
+    case haczi
+    case koralinka
+
+    /// Speech bubble text shown when the pet is tapped on the Touch Bar.
+    public var speechText: String {
+        switch self {
+        case .haczi: return "hau"
+        case .ginger, .calico, .koralinka: return "miau"
+        }
+    }
+
+    /// sRGB fur particle color used during fights (visible on pure black Touch Bar).
+    public var furRGB: (r: Double, g: Double, b: Double) {
+        switch self {
+        case .ginger:    return (0xE5 / 255.0, 0x8A / 255.0, 0x2E / 255.0)
+        case .calico:    return (0xF6 / 255.0, 0xE7 / 255.0, 0xD2 / 255.0)
+        case .haczi:     return (0x4C / 255.0, 0x56 / 255.0, 0x6A / 255.0)
+        case .koralinka: return (0xE0 / 255.0, 0x84 / 255.0, 0x2D / 255.0)
+        }
+    }
+}
+
+public typealias CatID = PetID
+
+public enum PetPair: String, CaseIterable, Sendable {
+    case cats
+    case hacziKoralinka
+
+    public var pets: [PetID] {
+        switch self {
+        case .cats:           return [.ginger, .calico]
+        case .hacziKoralinka: return [.haczi, .koralinka]
+        }
+    }
+
+    public var displayName: String {
+        switch self {
+        case .cats:           return "Rudy i Biało-rudy"
+        case .hacziKoralinka: return "Haczi i Koralinka"
+        }
+    }
+
+    public var cloudEffectName: String {
+        switch self {
+        case .cats:           return "fightCloud"
+        case .hacziKoralinka: return "fightCloudHaczi"
+        }
+    }
+}
+
 public enum CatAction: String, CaseIterable, Sendable { case sit, walk, run, groom, sleep }
 
 public struct SpriteFrame: Sendable {
     public let width: Int
     public let height: Int
     public let pixels: [UInt32?]   // row-major, top→bottom, RGBA 0xRRGGBBAA; nil = transparent
+    /// Number of completely transparent rows at the top of the frame.
+    public let topPadding: Int
+
     public init(width: Int, height: Int, pixels: [UInt32?]) {
-        self.width = width; self.height = height; self.pixels = pixels
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+        var pad = 0
+        if width > 0 && height > 0 && pixels.count == width * height {
+            outer: for y in 0..<height {
+                let rowStart = y * width
+                for x in 0..<width {
+                    if pixels[rowStart + x] != nil { break outer }
+                }
+                pad += 1
+            }
+        }
+        self.topPadding = pad
     }
 }
 
@@ -24,6 +92,17 @@ public struct CatSprites: Sendable {
     public let animations: [CatAction: SpriteAnimation]
 }
 
+public struct LoadedSprites: Sendable {
+    public let pets: [PetID: CatSprites]
+    public let effects: [String: SpriteAnimation]
+
+    public func availablePairs() -> [PetPair] {
+        PetPair.allCases.filter { pair in
+            pair.pets.allSatisfy { pets[$0] != nil }
+        }
+    }
+}
+
 public enum SpriteSheetError: Error, CustomStringConvertible {
     case invalid(String)
     public var description: String {
@@ -33,18 +112,67 @@ public enum SpriteSheetError: Error, CustomStringConvertible {
 }
 
 public enum SpriteSheet {
+    /// Parses both pets (`cats`, optional `dogs`/`pets`) and `effects` in a single JSON pass.
+    public static func loadAll(from url: URL, requiredPets: [PetID] = [.ginger, .calico]) throws -> LoadedSprites {
+        let data = try Data(contentsOf: url)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SpriteSheetError.invalid("top-level JSON must be an object")
+        }
+        let pets = try parsePets(from: root, required: requiredPets)
+        let effects: [String: SpriteAnimation]
+        if let rawEffects = root["effects"] {
+            guard let fxDict = rawEffects as? [String: Any] else {
+                throw SpriteSheetError.invalid("\"effects\" must be an object")
+            }
+            effects = try parseEffects(fxDict)
+        } else {
+            effects = [:]
+        }
+        return LoadedSprites(pets: pets, effects: effects)
+    }
+
     public static func load(from url: URL) throws -> [CatID: CatSprites] {
         let data = try Data(contentsOf: url)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let cats = root["cats"] as? [String: Any] else {
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw SpriteSheetError.invalid("missing \"cats\" object")
         }
-        var result: [CatID: CatSprites] = [:]
-        for id in CatID.allCases {
-            guard let cat = cats[id.rawValue] as? [String: Any] else {
-                throw SpriteSheetError.invalid("missing cat \(id.rawValue)")
+        return try parsePets(from: root, required: [.ginger, .calico])
+    }
+
+    /// Loads `effects` (e.g. `fightCloud`, `fightCloudHaczi`).
+    public static func loadEffects(from url: URL) throws -> [String: SpriteAnimation] {
+        let data = try Data(contentsOf: url)
+        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let effects = root["effects"] as? [String: Any] else {
+            throw SpriteSheetError.invalid("missing \"effects\" object")
+        }
+        return try parseEffects(effects)
+    }
+
+    // MARK: shared parsers
+
+    private static func parsePets(from root: [String: Any], required: [PetID]) throws -> [PetID: CatSprites] {
+        var combined: [String: Any] = [:]
+        var foundGroup = false
+        for groupKey in ["cats", "dogs", "pets"] {
+            if let group = root[groupKey] as? [String: Any] {
+                foundGroup = true
+                for (k, v) in group { combined[k] = v }
             }
-            result[id] = try parseCat(id.rawValue, cat)
+        }
+        guard foundGroup else {
+            throw SpriteSheetError.invalid("missing \"cats\" object")
+        }
+        var result: [PetID: CatSprites] = [:]
+        for id in PetID.allCases {
+            if let raw = combined[id.rawValue] {
+                guard let dict = raw as? [String: Any] else {
+                    throw SpriteSheetError.invalid("\(id.rawValue): must be an object")
+                }
+                result[id] = try parsePet(id.rawValue, dict)
+            } else if required.contains(id) {
+                throw SpriteSheetError.invalid("missing pet \(id.rawValue)")
+            }
         }
         return result
     }
@@ -60,94 +188,92 @@ public enum SpriteSheet {
         }
     }
 
-    private static func parseCat(_ name: String, _ cat: [String: Any]) throws -> CatSprites {
+    private static func parsePalette(_ label: String, _ paletteRaw: [String: String]) throws -> [Character: UInt32] {
+        guard !paletteRaw.isEmpty else {
+            throw SpriteSheetError.invalid("\(label): empty palette")
+        }
+        var palette: [Character: UInt32] = [:]
+        for (k, v) in paletteRaw {
+            guard k.count == 1, let ch = k.first, ch != "." else {
+                throw SpriteSheetError.invalid("\(label): bad palette key \"\(k)\"")
+            }
+            palette[ch] = try parseColor(v)
+        }
+        return palette
+    }
+
+    private static func parseFrames(
+        _ label: String,
+        _ framesRaw: [[String]],
+        palette: [Character: UInt32],
+        expectedSize: inout (Int, Int)?
+    ) throws -> [SpriteFrame] {
+        var frames: [SpriteFrame] = []
+        frames.reserveCapacity(framesRaw.count)
+        for rows in framesRaw {
+            guard let first = rows.first, !first.isEmpty else {
+                throw SpriteSheetError.invalid("\(label): empty frame")
+            }
+            let w = first.count, h = rows.count
+            if let (ew, eh) = expectedSize {
+                guard w == ew, h == eh else {
+                    throw SpriteSheetError.invalid("\(label): frame size \(w)x\(h) != \(ew)x\(eh)")
+                }
+            } else {
+                expectedSize = (w, h)
+            }
+            var px: [UInt32?] = []
+            px.reserveCapacity(w * h)
+            for row in rows {
+                guard row.count == w else {
+                    throw SpriteSheetError.invalid("\(label): ragged row")
+                }
+                for ch in row {
+                    if ch == "." { px.append(nil) }
+                    else if let c = palette[ch] { px.append(c) }
+                    else { throw SpriteSheetError.invalid("\(label): unknown palette key \"\(ch)\"") }
+                }
+            }
+            frames.append(SpriteFrame(width: w, height: h, pixels: px))
+        }
+        return frames
+    }
+
+    private static func parsePet(_ name: String, _ cat: [String: Any]) throws -> CatSprites {
         guard let paletteRaw = cat["palette"] as? [String: String],
               let anims = cat["animations"] as? [String: Any] else {
             throw SpriteSheetError.invalid("\(name): missing palette/animations")
         }
-        var palette: [Character: UInt32] = [:]
-        for (k, v) in paletteRaw {
-            guard k.count == 1, let ch = k.first else { throw SpriteSheetError.invalid("\(name): palette key \"\(k)\"") }
-            palette[ch] = try parseColor(v)
-        }
-        var width = 0, height = 0
+        let palette = try parsePalette(name, paletteRaw)
+        var expectedSize: (Int, Int)? = nil
         var out: [CatAction: SpriteAnimation] = [:]
         for action in CatAction.allCases {
+            let label = "\(name).\(action.rawValue)"
             guard let a = anims[action.rawValue] as? [String: Any],
                   let fps = (a["fps"] as? NSNumber)?.doubleValue, fps > 0,
                   let framesRaw = a["frames"] as? [[String]], !framesRaw.isEmpty else {
-                throw SpriteSheetError.invalid("\(name).\(action.rawValue): missing or bad fps/frames")
+                throw SpriteSheetError.invalid("\(label): missing or bad fps/frames")
             }
-            var frames: [SpriteFrame] = []
-            for rows in framesRaw {
-                guard let first = rows.first, !first.isEmpty else {
-                    throw SpriteSheetError.invalid("\(name).\(action.rawValue): empty frame")
-                }
-                let w = first.count, h = rows.count
-                if width == 0 { width = w; height = h }
-                guard w == width, h == height else {
-                    throw SpriteSheetError.invalid("\(name).\(action.rawValue): frame size \(w)x\(h) != \(width)x\(height)")
-                }
-                var px: [UInt32?] = []
-                px.reserveCapacity(w * h)
-                for row in rows {
-                    guard row.count == w else {
-                        throw SpriteSheetError.invalid("\(name).\(action.rawValue): ragged row")
-                    }
-                    for ch in row {
-                        if ch == "." { px.append(nil) }
-                        else if let c = palette[ch] { px.append(c) }
-                        else { throw SpriteSheetError.invalid("\(name).\(action.rawValue): unknown palette key \"\(ch)\"") }
-                    }
-                }
-                frames.append(SpriteFrame(width: w, height: h, pixels: px))
-            }
+            let frames = try parseFrames(label, framesRaw, palette: palette, expectedSize: &expectedSize)
             out[action] = SpriteAnimation(fps: fps, frames: frames)
         }
-        return CatSprites(width: width, height: height, animations: out)
+        let (w, h) = expectedSize ?? (0, 0)
+        return CatSprites(width: w, height: h, animations: out)
     }
 
-    /// Loads `effects` (e.g. `fightCloud`). Each effect is one animation; its size is `frames[0].width/height`.
-    public static func loadEffects(from url: URL) throws -> [String: SpriteAnimation] {
-        let data = try Data(contentsOf: url)
-        guard let root = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let effects = root["effects"] as? [String: Any] else {
-            throw SpriteSheetError.invalid("missing \"effects\" object")
-        }
+    private static func parseEffects(_ effects: [String: Any]) throws -> [String: SpriteAnimation] {
         var out: [String: SpriteAnimation] = [:]
         for (name, raw) in effects {
+            let label = "effect \(name)"
             guard let e = raw as? [String: Any],
                   let paletteRaw = e["palette"] as? [String: String],
                   let fps = (e["fps"] as? NSNumber)?.doubleValue, fps > 0,
                   let framesRaw = e["frames"] as? [[String]], !framesRaw.isEmpty else {
-                throw SpriteSheetError.invalid("effect \(name): missing or bad palette/fps/frames")
+                throw SpriteSheetError.invalid("\(label): missing or bad palette/fps/frames")
             }
-            var palette: [Character: UInt32] = [:]
-            for (k, v) in paletteRaw {
-                guard k.count == 1, let ch = k.first else { throw SpriteSheetError.invalid("effect \(name): palette key \"\(k)\"") }
-                palette[ch] = try parseColor(v)
-            }
-            var frames: [SpriteFrame] = []
-            var width = 0, height = 0
-            for rows in framesRaw {
-                guard let first = rows.first, !first.isEmpty else {
-                    throw SpriteSheetError.invalid("effect \(name): empty frame")
-                }
-                if width == 0 { width = first.count; height = rows.count }
-                guard first.count == width, rows.count == height else {
-                    throw SpriteSheetError.invalid("effect \(name): frame size mismatch")
-                }
-                var px: [UInt32?] = []
-                for row in rows {
-                    guard row.count == width else { throw SpriteSheetError.invalid("effect \(name): ragged row") }
-                    for ch in row {
-                        if ch == "." { px.append(nil) }
-                        else if let c = palette[ch] { px.append(c) }
-                        else { throw SpriteSheetError.invalid("effect \(name): unknown palette key \"\(ch)\"") }
-                    }
-                }
-                frames.append(SpriteFrame(width: width, height: height, pixels: px))
-            }
+            let palette = try parsePalette(label, paletteRaw)
+            var expectedSize: (Int, Int)? = nil
+            let frames = try parseFrames(label, framesRaw, palette: palette, expectedSize: &expectedSize)
             out[name] = SpriteAnimation(fps: fps, frames: frames)
         }
         return out

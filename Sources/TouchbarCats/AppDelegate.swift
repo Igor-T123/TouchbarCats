@@ -5,20 +5,33 @@ import CatsCore
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var controller: CatsTouchBarController?
     private var statusMenu: StatusMenu?
-    private var sigtermSource: DispatchSourceSignal?
+    private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // SIGTERM (pkill) goes through the normal terminate path so cleanup runs.
-        signal(SIGTERM, SIG_IGN)
-        let src = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        src.setEventHandler { NSApp.terminate(nil) }
-        src.resume()
-        sigtermSource = src
+        // Avoid two instances fighting over the same Control Strip item.
+        if let bundleID = Bundle.main.bundleIdentifier {
+            let others = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID)
+                .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+            if !others.isEmpty {
+                TouchBarBridge.log("another instance is already running; exiting")
+                NSApp.terminate(nil)
+                return
+            }
+        }
+
+        // SIGTERM (pkill) and SIGINT (Ctrl+C) go through normal terminate so cleanup runs.
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            src.setEventHandler { NSApp.terminate(nil) }
+            src.resume()
+            signalSources.append(src)
+        }
 
         var problem: String?
-        var sprites: [CatID: CatSprites]?
+        var loaded: LoadedSprites?
         do {
-            sprites = try SpriteSheet.load(from: Self.spritesURL())
+            loaded = try SpriteSheet.loadAll(from: Self.spritesURL())
         } catch {
             TouchBarBridge.log("sprite load failed: \(error)")
             problem = "Błąd wczytywania sprite'ów: \(error)"
@@ -26,8 +39,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if problem == nil, !TouchBarBridge.isAvailable {
             problem = "Touch Bar niedostępny"
         }
-        if let sprites, TouchBarBridge.isAvailable {
-            let c = CatsTouchBarController(sprites: sprites, fightCloud: Self.loadFightCloud())
+        if let loaded, TouchBarBridge.isAvailable {
+            let c = CatsTouchBarController(loaded: loaded)
             controller = c
             var notes: [String] = []
             if !TouchBarBridge.hasControlStripSymbol {
@@ -44,17 +57,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         controller?.shutdown()
-    }
-
-    /// The fight cloud is optional: without it the view draws a procedural beige disc.
-    private static func loadFightCloud() -> SpriteAnimation? {
-        do {
-            if let cloud = try SpriteSheet.loadEffects(from: spritesURL())["fightCloud"] { return cloud }
-            TouchBarBridge.log("effects.fightCloud missing; using procedural cloud")
-        } catch {
-            TouchBarBridge.log("effects load failed (\(error)); using procedural cloud")
-        }
-        return nil
     }
 
     private static func spritesURL() -> URL {

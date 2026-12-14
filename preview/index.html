@@ -8,9 +8,14 @@
   h1, h2 { font-weight: 600; margin: 18px 0 8px; }
   canvas { image-rendering: pixelated; image-rendering: crisp-edges; }
   #bar-wrap { border: 1px solid #333; border-radius: 6px; padding: 8px; background: #111; }
-  #bar { background: #000; border-radius: 24px; display: block; width: 100%; height: auto; image-rendering: pixelated; image-rendering: crisp-edges; }
-  button { font: inherit; padding: 6px 14px; margin: 8px 8px 0 0; border-radius: 6px; border: 1px solid #555; background: #222; color: #eee; cursor: pointer; }
+  #bar { background: #000; border-radius: 24px; display: block; width: 100%; height: auto; cursor: pointer; image-rendering: pixelated; image-rendering: crisp-edges; }
+  .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid #555; background: #222; color: #eee; cursor: pointer; }
   button:hover { background: #333; }
+  button.active { background: #2d4c73; border-color: #6ea3e6; color: #fff; }
+  .sep { width: 1px; height: 22px; background: #333; margin: 0 4px; }
+  #status { color: #aaa; margin-left: 6px; }
+  .hint { font-size: 12px; color: #888; margin-top: 6px; }
   #gallery { display: flex; flex-wrap: wrap; gap: 14px 28px; }
   .anim { border: 1px solid #222; padding: 6px 8px; }
   .anim .label { font-size: 12px; color: #999; margin-bottom: 4px; }
@@ -21,10 +26,16 @@
 <body>
 <h1>Touch Bar (1085 × 30 pt, skalowany do szerokości strony)</h1>
 <div id="bar-wrap"><canvas id="bar" width="1085" height="30"></canvas></div>
-<button id="chase">Gonitwa</button>
-<button id="sleep">Śpią razem</button>
-<button id="fight">Bójka</button>
-<span id="status"></span>
+<div class="controls">
+  <button id="pair-cats" class="active">Rudy i Biało-rudy</button>
+  <button id="pair-hk">Haczi i Koralinka</button>
+  <span class="sep"></span>
+  <button id="chase">Gonitwa</button>
+  <button id="sleep">Śpią razem</button>
+  <button id="fight">Bójka</button>
+  <span id="status"></span>
+</div>
+<div class="hint">Kliknij zwierzaka na pasku, aby podskoczył („miau” / „hau”), albo kliknij chmurę bójki, aby ją przerwać.</div>
 <h1>Wszystkie animacje (skala 8×)</h1>
 <div id="gallery"></div>
 <div id="error"></div>
